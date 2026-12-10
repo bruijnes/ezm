@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Deep Media
+#include "VirtualCamera.h"
+
+#include <EzmCamera.h>
+#include <ezm/CameraFrame.h>
+
+#include <juce_data_structures/juce_data_structures.h>
+
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#include <sddl.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfvirtualcamera.h>
+#include <wincodec.h>
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "advapi32.lib")
+#endif
+
+namespace {
+
+constexpr const char* kEnabledKey = "cameraEnabled";
+constexpr const char* kImageKey = "cameraImage";
+constexpr const char* kFitKey = "cameraFit"; // "fill" or "fit"
+
+juce::String describeHelperExitCode(int code)
+{
+    switch (code) {
+    case 0: return {};
+    case 2: return "EZMCamera.dll is missing next to EZM.exe.";
+    case 3: return "Could not create the folder for the camera in Program Files.";
+    case 4: return "Could not copy EZMCamera.dll to Program Files.";
+    case 5: return "Could not register the camera (registry).";
+    case 6: return "Windows did not start the installer (was the administrator prompt cancelled?).";
+    default: return "The camera installer failed (code " + juce::String(code) + ").";
+    }
+}
+
+juce::File localDll()
+{
+    return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(juce::String(EZM_CAMERA_DLL_NAME));
+}
+
+juce::File installDir()
+{
+    return juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory).getChildFile(juce::String(EZM_CAMERA_INSTALL_SUBDIR));
+}
+
+} // namespace
+
+namespace VirtualCamera {
+
+juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height)
+{
+    juce::Image frame(juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
+    juce::Graphics g(frame);
+    g.fillAll(juce::Colours::black);
+    if (!image.isValid()) return frame;
+
+    const juce::RectanglePlacement placement(fit == Fit::Fill
+                                                 ? juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination
+                                                 : juce::RectanglePlacement::centred);
+    const auto target = placement.appliedTo(image.getBounds().toFloat(), frame.getBounds().toFloat());
+    // Halve a large image first (each step averages 2 x 2 pixels), so that the final
+    // resampling never shrinks more than 2:1 and does not alias.
+    juce::Image source = image;
+    while (source.getWidth() > 2 * target.getWidth() + 2 && source.getHeight() > 2 * target.getHeight() + 2)
+        source = source.rescaled(source.getWidth() / 2, source.getHeight() / 2, juce::Graphics::highResamplingQuality);
+    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+    g.drawImage(source, target, juce::RectanglePlacement::stretchToFit);
+    return frame;
+}
+
+#if JUCE_WINDOWS
+
+namespace {
+
+using CreateVirtualCameraFn = HRESULT(STDAPICALLTYPE*)(MFVirtualCameraType, MFVirtualCameraLifetime, MFVirtualCameraAccess,
+                                                      LPCWSTR, LPCWSTR, const GUID*, ULONG, IMFVirtualCamera**);
+
+// Windows 11 only: looked up at run time, so that EZM still starts on Windows 10.
+CreateVirtualCameraFn createFunction()
+{
+    static const auto fn = [] {
+        const HMODULE module = LoadLibraryExW(L"mfsensorgroup.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return module != nullptr ? reinterpret_cast<CreateVirtualCameraFn>(GetProcAddress(module, "MFCreateVirtualCamera"))
+                                 : nullptr;
+    }();
+    return fn;
+}
+
+juce::String hresultText(const char* what, HRESULT hr)
+{
+    return juce::String(what) + " failed (0x" + juce::String::toHexString(static_cast<juce::uint32>(hr)).paddedLeft('0', 8) + ").";
+}
+
+// Creates (or opens: the same parameters give the same camera) the user's camera, then
+// starts or removes it. Any thread; blocks for a moment.
+juce::String withCamera(bool remove)
+{
+    const auto create = createFunction();
+    if (create == nullptr) return "Virtual cameras need Windows 11.";
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    juce::String error;
+    if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
+        IMFVirtualCamera* camera = nullptr;
+        // System lifetime: the camera stays (also across reboots) until it is removed, so
+        // apps keep it selected while EZM is closed. Current user: no admin needed.
+        HRESULT hr = create(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_System,
+                            MFVirtualCameraAccess_CurrentUser, EZM_CAMERA_FRIENDLY_NAME, EZM_CAMERA_CLSID_STRING, nullptr, 0,
+                            &camera);
+        if (FAILED(hr))
+            error = hresultText("Creating the camera", hr);
+        else {
+            hr = remove ? camera->Remove() : camera->Start(nullptr);
+            if (FAILED(hr)) error = hresultText(remove ? "Removing the camera" : "Starting the camera", hr);
+            camera->Release();
+        }
+        MFShutdown();
+    } else {
+        error = "Media Foundation is not available.";
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return error;
+}
+
+juce::String registeredDllPath()
+{
+    const auto key = juce::String("SOFTWARE\\Classes\\CLSID\\") + juce::String(EZM_CAMERA_CLSID_STRING) + "\\InprocServer32";
+    wchar_t path[MAX_PATH] = {};
+    DWORD size = sizeof path;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key.toWideCharPointer(), nullptr, RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS)
+        return {};
+    return juce::String(path);
+}
+
+juce::String runElevated(const char* flag)
+{
+    const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
+    const juce::String parameters(flag);
+    SHELLEXECUTEINFOW info = {};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = L"runas";
+    info.lpFile = exe.toWideCharPointer();
+    info.lpParameters = parameters.toWideCharPointer();
+    info.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&info) || info.hProcess == nullptr) return describeHelperExitCode(6);
+    WaitForSingleObject(info.hProcess, 60'000);
+    DWORD code = 1;
+    GetExitCodeProcess(info.hProcess, &code);
+    CloseHandle(info.hProcess);
+    return describeHelperExitCode(static_cast<int>(code));
+}
+
+// Images JUCE cannot read (BMP, TIFF, HEIC, WebP with the codecs installed): Windows
+// Imaging Component.
+juce::Image loadWithWic(const juce::File& file)
+{
+    IWICImagingFactory* factory = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return {};
+    juce::Image image;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapSource* converted = nullptr;
+    UINT w = 0, h = 0;
+    if (SUCCEEDED(factory->CreateDecoderFromFilename(file.getFullPathName().toWideCharPointer(), nullptr, GENERIC_READ,
+                                                     WICDecodeMetadataCacheOnDemand, &decoder))
+        && SUCCEEDED(decoder->GetFrame(0, &frame))
+        && SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, frame, &converted))
+        && SUCCEEDED(converted->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384) {
+        juce::Image result(juce::Image::ARGB, static_cast<int>(w), static_cast<int>(h), false, juce::SoftwareImageType());
+        {
+            // JUCE's ARGB is premultiplied BGRA in memory, as requested from WIC.
+            juce::Image::BitmapData data(result, juce::Image::BitmapData::writeOnly);
+            if (SUCCEEDED(converted->CopyPixels(nullptr, static_cast<UINT>(data.lineStride),
+                                                static_cast<UINT>(data.lineStride) * h, data.getLinePointer(0))))
+                image = result;
+        }
+    }
+    if (converted != nullptr) converted->Release();
+    if (frame != nullptr) frame->Release();
+    if (decoder != nullptr) decoder->Release();
+    factory->Release();
+    return image;
+}
+
+std::uint64_t wallClock()
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// Deletes now, or at the next reboot when the Frame Server still has it loaded.
+void deleteOrSchedule(const juce::File& file)
+{
+    if (!file.existsAsFile() || file.deleteFile()) return;
+    const auto parked = file.getSiblingFile(file.getFileName() + "." + juce::String(juce::Time::currentTimeMillis()) + ".old");
+    if (file.moveFileTo(parked))
+        MoveFileExW(parked.getFullPathName().toWideCharPointer(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    else
+        MoveFileExW(file.getFullPathName().toWideCharPointer(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
+} // namespace
+
+Installation installation()
+{
+    if (createFunction() == nullptr) return Installation::Unsupported;
+    const juce::String path = registeredDllPath();
+    if (path.isEmpty() || !juce::File::isAbsolutePath(path) || !juce::File(path).existsAsFile()) return Installation::NotInstalled;
+    const auto local = localDll();
+    if (local.existsAsFile() && !local.hasIdenticalContentTo(juce::File(path))) return Installation::Outdated;
+    return Installation::Installed;
+}
+
+int runRegisterHelper(bool install)
+{
+    const auto dir = installDir();
+    const auto dll = dir.getChildFile(juce::String(EZM_CAMERA_DLL_NAME));
+    const auto clsidKey = juce::String("SOFTWARE\\Classes\\CLSID\\") + juce::String(EZM_CAMERA_CLSID_STRING);
+    // Copies parked by an earlier update, released by now (or after the reboot).
+    for (const auto& old : dir.findChildFiles(juce::File::findFiles, false, "*.old")) old.deleteFile();
+
+    if (!install) {
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidKey.toWideCharPointer());
+        deleteOrSchedule(dll);
+        dir.deleteFile(); // only when empty
+        dir.getParentDirectory().deleteFile();
+        return 0;
+    }
+
+    const auto source = localDll();
+    if (!source.existsAsFile()) return 2;
+    if (!dir.createDirectory()) return 3;
+    if (!dll.existsAsFile() || !dll.hasIdenticalContentTo(source)) {
+        // A loaded DLL cannot be overwritten, but it can be renamed: park it, copy the new one.
+        if (!source.copyFileTo(dll)) {
+            deleteOrSchedule(dll);
+            if (!source.copyFileTo(dll)) return 4;
+        }
+    }
+
+    HKEY key = nullptr;
+    const auto name = juce::String(EZM_CAMERA_FRIENDLY_NAME);
+    const auto path = dll.getFullPathName();
+    bool ok = RegCreateKeyExW(HKEY_LOCAL_MACHINE, clsidKey.toWideCharPointer(), 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr)
+              == ERROR_SUCCESS;
+    if (ok) {
+        RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(name.toWideCharPointer()),
+                       static_cast<DWORD>((name.length() + 1) * sizeof(wchar_t)));
+        RegCloseKey(key);
+    }
+    ok = ok
+         && RegCreateKeyExW(HKEY_LOCAL_MACHINE, (clsidKey + "\\InprocServer32").toWideCharPointer(), 0, nullptr, 0, KEY_WRITE,
+                            nullptr, &key, nullptr)
+                == ERROR_SUCCESS;
+    if (ok) {
+        static const wchar_t kBoth[] = L"Both";
+        ok = RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(path.toWideCharPointer()),
+                            static_cast<DWORD>((path.length() + 1) * sizeof(wchar_t)))
+                 == ERROR_SUCCESS
+             && RegSetValueExW(key, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(kBoth), sizeof kBoth) == ERROR_SUCCESS;
+        RegCloseKey(key);
+    }
+    return ok ? 0 : 5;
+}
+
+#else // not Windows: no camera
+
+namespace {
+juce::String withCamera(bool) { return "Virtual cameras need Windows 11."; }
+juce::String runElevated(const char*) { return describeHelperExitCode(6); }
+juce::Image loadWithWic(const juce::File&) { return {}; }
+std::uint64_t wallClock() { return static_cast<std::uint64_t>(juce::Time::currentTimeMillis()) * 10'000u; }
+} // namespace
+
+Installation installation() { return Installation::Unsupported; }
+int runRegisterHelper(bool) { return 2; }
+
+#endif
+
+} // namespace VirtualCamera
+
+// The shared memory (ezm/CameraFrame.h), mapped read-write.
+struct CameraOutput::Section
+{
+#if JUCE_WINDOWS
+    HANDLE handle = nullptr;
+    void* view = nullptr;
+    ~Section()
+    {
+        if (view != nullptr) UnmapViewOfFile(view);
+        if (handle != nullptr) CloseHandle(handle);
+    }
+#endif
+    std::unique_ptr<ezm::camera::FrameWriter> writer;
+};
+
+CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
+{
+    enabled_ = settings_.getBoolValue(kEnabledKey, false);
+    fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
+    if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
+        imageFile_ = juce::File(path);
+        source_ = juce::ImageFileFormat::loadFrom(imageFile_);
+        if (!source_.isValid()) source_ = VirtualCamera::loadWithWic(imageFile_);
+    }
+    rebuildFrame();
+    // The camera normally exists already (system lifetime); starting it again is harmless
+    // and brings it back if it was removed elsewhere (Settings > Cameras).
+    if (enabled_ && VirtualCamera::installation() != VirtualCamera::Installation::NotInstalled)
+        runInBackground([] { return VirtualCamera::withCamera(false); }, nullptr);
+    startTimerHz(4);
+}
+
+CameraOutput::~CameraOutput()
+{
+    stopTimer();
+    // EZM is going: show the idle frame now rather than after the heartbeat times out.
+    if (section_ && section_->writer) section_->writer->clear(VirtualCamera::wallClock());
+    closeSection();
+}
+
+void CameraOutput::runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done)
+{
+    busy_ = true;
+    juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this), work = std::move(work), done = std::move(done)] {
+        const auto error = work();
+        juce::MessageManager::callAsync([weak, error, done] {
+            if (auto* self = weak.get()) {
+                self->busy_ = false;
+                self->lastError_ = error;
+            }
+            if (done) done(error);
+        });
+    });
+}
+
+void CameraOutput::setEnabled(bool enabled, std::function<void(const juce::String&)> done)
+{
+    if (busy_) return;
+    const auto state = VirtualCamera::installation();
+    if (enabled && state == VirtualCamera::Installation::Unsupported) {
+        if (done) done("Virtual cameras need Windows 11.");
+        return;
+    }
+    enabled_ = enabled;
+    settings_.setValue(kEnabledKey, enabled);
+    settings_.saveIfNeeded();
+    const bool install = enabled && state != VirtualCamera::Installation::Installed;
+    runInBackground(
+        [enabled, install] {
+            if (install)
+                if (auto error = VirtualCamera::runElevated(VirtualCamera::kRegisterFlag); error.isNotEmpty()) return error;
+            return VirtualCamera::withCamera(!enabled);
+        },
+        [weak = juce::WeakReference<CameraOutput>(this), enabled, done](const juce::String& error) {
+            // Not installed after all (prompt cancelled): back to off.
+            if (auto* self = weak.get(); self != nullptr && enabled && error.isNotEmpty()
+                                         && VirtualCamera::installation() == VirtualCamera::Installation::NotInstalled) {
+                self->enabled_ = false;
+                self->settings_.setValue(kEnabledKey, false);
+            }
+            if (done) done(error);
+        });
+}
+
+void CameraOutput::reinstall(std::function<void(const juce::String&)> done)
+{
+    if (busy_) return;
+    runInBackground(
+        [] {
+            if (auto error = VirtualCamera::runElevated(VirtualCamera::kRegisterFlag); error.isNotEmpty()) return error;
+            return juce::String();
+        },
+        std::move(done));
+}
+
+void CameraOutput::uninstall(std::function<void(const juce::String&)> done)
+{
+    if (busy_) return;
+    enabled_ = false;
+    settings_.setValue(kEnabledKey, false);
+    settings_.saveIfNeeded();
+    runInBackground(
+        [] {
+            // The camera belongs to this user: remove it here, not in the elevated helper
+            // (which may run as another account).
+            VirtualCamera::withCamera(true);
+            return VirtualCamera::runElevated(VirtualCamera::kUnregisterFlag);
+        },
+        std::move(done));
+}
+
+juce::String CameraOutput::setImage(const juce::File& file)
+{
+    juce::Image image;
+    if (file != juce::File()) {
+        image = juce::ImageFileFormat::loadFrom(file);
+        if (!image.isValid()) image = VirtualCamera::loadWithWic(file);
+        if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
+    }
+    imageFile_ = file;
+    source_ = image;
+    settings_.setValue(kImageKey, file.getFullPathName());
+    settings_.saveIfNeeded();
+    rebuildFrame();
+    return {};
+}
+
+void CameraOutput::setFit(VirtualCamera::Fit fit)
+{
+    if (fit == fit_) return;
+    fit_ = fit;
+    settings_.setValue(kFitKey, fit == VirtualCamera::Fit::Fit ? "fit" : "fill");
+    settings_.saveIfNeeded();
+    rebuildFrame();
+}
+
+juce::String CameraOutput::describe() const
+{
+    using VirtualCamera::Installation;
+    if (busy_) return "Setting up...";
+    switch (VirtualCamera::installation()) {
+    case Installation::Unsupported: return "Needs Windows 11";
+    case Installation::NotInstalled: return enabled_ ? "Not installed" : "Off";
+    case Installation::Outdated:
+    case Installation::Installed: break;
+    }
+    if (!enabled_) return "Off";
+    if (lastError_.isNotEmpty()) return "Error: " + lastError_;
+    return source_.isValid() ? "On" : "On (no image)";
+}
+
+void CameraOutput::rebuildFrame()
+{
+    frame_ = source_.isValid() ? VirtualCamera::renderFrame(source_, fit_, static_cast<int>(ezm::camera::kWidth),
+                                                            static_cast<int>(ezm::camera::kHeight))
+                               : juce::Image();
+    dirty_ = true;
+}
+
+bool CameraOutput::openSection()
+{
+#if JUCE_WINDOWS
+    // The media source creates the section when an app opens the camera (EZM may not
+    // create global objects unless it runs elevated); until then, try again every tick.
+    HANDLE handle = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, ezm::camera::kSectionName);
+    if (handle == nullptr) {
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;LS)(A;;GRGW;;;IU)",
+                                                                 SDDL_REVISION_1, &sd, nullptr)) {
+            SECURITY_ATTRIBUTES sa = { sizeof sa, sd, FALSE };
+            handle = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0,
+                                        static_cast<DWORD>(ezm::camera::kSectionBytes), ezm::camera::kSectionName);
+            LocalFree(sd);
+        }
+    }
+    if (handle == nullptr) return false;
+    void* view = MapViewOfFile(handle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, ezm::camera::kSectionBytes);
+    if (view == nullptr) {
+        CloseHandle(handle);
+        return false;
+    }
+    section_ = std::make_unique<Section>();
+    section_->handle = handle;
+    section_->view = view;
+    section_->writer = std::make_unique<ezm::camera::FrameWriter>(view);
+    section_->writer->heartbeat(VirtualCamera::wallClock(), static_cast<std::uint32_t>(GetCurrentProcessId()));
+    dirty_ = true;
+    return true;
+#else
+    return false;
+#endif
+}
+
+void CameraOutput::closeSection() { section_.reset(); }
+
+void CameraOutput::publish()
+{
+    if (!section_ || !section_->writer) return;
+    const auto now = VirtualCamera::wallClock();
+    if (frame_.isValid()) {
+        const juce::Image::BitmapData data(frame_, juce::Image::BitmapData::readOnly);
+        section_->writer->write(data.getLinePointer(0), static_cast<std::size_t>(data.lineStride), now);
+    } else {
+        section_->writer->clear(now);
+    }
+    dirty_ = false;
+}
+
+void CameraOutput::timerCallback()
+{
+    if (!enabled_) {
+        if (section_) {
+            section_->writer->clear(VirtualCamera::wallClock());
+            closeSection();
+        }
+        return;
+    }
+    if (!section_ && !openSection()) return;
+    if (dirty_) publish();
+    if (++ticks_ % 4 == 0) section_->writer->heartbeat(VirtualCamera::wallClock());
+}

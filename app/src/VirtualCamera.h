@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Deep Media
+#pragma once
+
+#include <juce_data_structures/juce_data_structures.h>
+#include <juce_graphics/juce_graphics.h>
+#include <juce_events/juce_events.h>
+
+#include <functional>
+#include <memory>
+
+// "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
+// OBS, browsers) can pick like a webcam. Its media source, EZMCamera.dll (camera/), runs
+// in the Windows Camera Frame Server and shows what EZM shares with it: for now a still
+// image the person chose, scaled to 1280x720 (ezm/CameraFrame.h).
+//
+// Admin is needed once: the DLL's COM class must be registered machine-wide, so EZM runs
+// itself elevated with kRegisterFlag (as it does for the audio driver). That copies the
+// DLL from next to EZM.exe to %ProgramFiles%\EZM\Camera (the Frame Server services load
+// it from there) and registers it under HKLM. Creating the camera needs no admin: EZM
+// creates it for the signed-in user with a system lifetime, so it stays in the apps'
+// camera lists (also across EZM restarts and reboots; without EZM it shows a dark idle
+// frame) until it is disabled here.
+namespace VirtualCamera {
+
+inline constexpr const char* kRegisterFlag = "--ezm-register-camera";
+inline constexpr const char* kUnregisterFlag = "--ezm-unregister-camera";
+
+// The elevated side, run from main() for those flags. Returns a process exit code.
+int runRegisterHelper(bool install);
+
+enum class Fit
+{
+    Fill, // cover the whole frame, cropping the image's edges
+    Fit,  // show the whole image, with black bars (letterbox)
+};
+
+// The registration as found in the registry and on disk.
+enum class Installation
+{
+    Unsupported,   // not Windows 11 (no virtual camera API)
+    NotInstalled,  // the COM class is not registered (or its DLL is gone)
+    Outdated,      // registered, but the DLL differs from the one next to EZM.exe
+    Installed,
+};
+Installation installation();
+
+// Scales `image` into a frame of width x height (black where the image does not reach).
+juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height);
+
+} // namespace VirtualCamera
+
+// The camera as EZM's settings describe it: enabled, the image and how it fits. Writes the
+// frame into the shared memory when it changes and a heartbeat every second.
+class CameraOutput final : private juce::Timer
+{
+public:
+    explicit CameraOutput(juce::PropertiesFile& settings);
+    ~CameraOutput() override;
+
+    bool enabled() const noexcept { return enabled_; }
+    // Turning it on installs the media source first if needed (UAC prompt), then creates
+    // the camera; off removes the camera (the installation stays). done(error) runs on
+    // the message thread; an empty error means success.
+    void setEnabled(bool enabled, std::function<void(const juce::String&)> done);
+    // Installs the DLL next to EZM.exe again (UAC prompt), e.g. after an EZM update.
+    void reinstall(std::function<void(const juce::String&)> done);
+    // Removes the camera and the installation (UAC prompt).
+    void uninstall(std::function<void(const juce::String&)> done);
+    bool busy() const noexcept { return busy_; }
+
+    const juce::File& image() const noexcept { return imageFile_; }
+    // An empty file clears the image (the camera shows its idle frame). Returns an error
+    // when the file cannot be read as an image.
+    juce::String setImage(const juce::File& file);
+    VirtualCamera::Fit fit() const noexcept { return fit_; }
+    void setFit(VirtualCamera::Fit fit);
+
+    // One line for the menu: "On", "Off", "Not installed", ...
+    juce::String describe() const;
+
+private:
+    void timerCallback() override;
+    void rebuildFrame();
+    void publish();
+    bool openSection();
+    void closeSection();
+    void runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done);
+
+    juce::PropertiesFile& settings_;
+    bool enabled_ = false;
+    bool busy_ = false;
+    juce::String lastError_;
+    juce::File imageFile_;
+    VirtualCamera::Fit fit_ = VirtualCamera::Fit::Fill;
+    juce::Image source_;  // the loaded image
+    juce::Image frame_;   // what the camera shows (null: idle)
+    bool dirty_ = true;   // frame_ not published yet
+    int ticks_ = 0;
+
+    struct Section;
+    std::unique_ptr<Section> section_;
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE(CameraOutput)
+};

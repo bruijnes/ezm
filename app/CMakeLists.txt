@@ -32,6 +32,7 @@ target_sources(EZM PRIVATE
     src/SurfaceLink.cpp
     src/Updater.cpp
     src/VirtualDevices.cpp
+    src/VirtualCamera.cpp
     src/RealtimeProcess.cpp
     src/MainComponent.cpp)
 
@@ -61,6 +62,14 @@ target_link_libraries(EZM PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
+
+# "EZM Camera": EZMCamera.dll next to EZM.exe (the elevated installer copies it from there).
+if(WIN32)
+    target_link_libraries(EZM PRIVATE ezm_camera_ids)
+    add_dependencies(EZM EZMCamera)
+    add_custom_command(TARGET EZM POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:EZMCamera> $<TARGET_FILE_DIR:EZM>)
+endif()
 
 # Tests for the app layer (session model), built and run where the app is built.
 juce_add_console_app(ezm_app_tests PRODUCT_NAME "ezm_app_tests")

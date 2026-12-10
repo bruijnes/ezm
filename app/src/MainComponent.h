@@ -7,6 +7,7 @@
 #include "PluginInsert.h"
 #include "ReloadButton.h"
 #include "SurfaceLink.h"
+#include "VirtualCamera.h"
 
 #include <ezm/FaderInterlock.h>
 
@@ -53,6 +54,7 @@ private:
     void showRoutingMatrix();
     void showSessionMenu();
     void showSurfaceMenu();
+    void showCameraMenu();
     void updateStatus();
 
     // Which channels are in use, for "Hide inactive" in the Faders dialog.
@@ -64,6 +66,7 @@ private:
 
     AudioHost host_;
     SurfaceLink surfaceLink_{ host_.graph() };
+    CameraOutput camera_{ host_.settings() }; // "EZM Camera" (in EZM's settings, not per device)
 
     float faderMaxDb_ = 10.0f;
     ezm::FaderInterlock interlock_; // MIC channels <-> monitor fader
@@ -71,11 +74,11 @@ private:
     juce::Label title_, version_, status_, loopWarning_;
     juce::TextButton audioButton_{ "Audio" }, fadersButton_{ "Faders" }, routingButton_{ "Routing" },
         sessionButton_{ "Session" }, surfaceButton_{ "MCU" },
-        recordButton_{ "REC" };
+        recordButton_{ "REC" }, cameraButton_{ "Camera" };
     void toggleRecording();
     ReloadButton reloadButton_; // restart, installing a staged build (Updater.h)
     void reload();
-    std::unique_ptr<juce::FileChooser> sessionChooser_;
+    std::unique_ptr<juce::FileChooser> sessionChooser_, cameraChooser_;
     juce::Viewport viewport_;
     juce::Component stripHolder_;
     std::vector<std::unique_ptr<StripComponent>> strips_;

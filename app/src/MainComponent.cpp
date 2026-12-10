@@ -846,6 +846,9 @@ MainComponent::MainComponent()
 
     audioButton_.onClick = [this] { showAudioMenu(); };
     surfaceButton_.onClick = [this] { showSurfaceMenu(); };
+    cameraButton_.onClick = [this] { showCameraMenu(); };
+    cameraButton_.setTooltip("EZM Camera: a webcam for Discord, OBS and browsers that shows an image");
+    addAndMakeVisible(cameraButton_);
     fadersButton_.onClick = [this] { showLayoutEditor(); };
     routingButton_.onClick = [this] { showRoutingMatrix(); };
     sessionButton_.onClick = [this] { showSessionMenu(); };
@@ -1031,6 +1034,7 @@ void MainComponent::resized()
     version_.setBounds(top.removeFromLeft(150));
     reloadButton_.setBounds(top.removeFromRight(120).reduced(2));
     surfaceButton_.setBounds(top.removeFromRight(120).reduced(2));
+    cameraButton_.setBounds(top.removeFromRight(90).reduced(2));
     sessionButton_.setBounds(top.removeFromRight(90).reduced(2));
     recordButton_.setBounds(top.removeFromRight(90).reduced(2));
     routingButton_.setBounds(top.removeFromRight(90).reduced(2));
@@ -1223,6 +1227,44 @@ void MainComponent::showAudioMenu()
                                 [this, n] { setVirtualMicCount(n); });
     menu.addSubMenu("EZM Virtual mics", virtualMics);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&audioButton_));
+}
+
+void MainComponent::showCameraMenu()
+{
+    using VirtualCamera::Fit;
+    using VirtualCamera::Installation;
+    auto report = [](const juce::String& error) {
+        if (error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "EZM Camera", error);
+    };
+    const auto installation = VirtualCamera::installation();
+    const bool ready = !camera_.busy() && installation != Installation::Unsupported;
+    juce::PopupMenu menu;
+    menu.addSectionHeader("EZM Camera: " + camera_.describe());
+    menu.addItem("Enable EZM Camera", ready, camera_.enabled(),
+                 [this, report, on = !camera_.enabled()] { camera_.setEnabled(on, report); });
+    menu.addSeparator();
+    const auto& image = camera_.image();
+    menu.addItem(image == juce::File() ? juce::String("(no image)") : "Image: " + image.getFileName(), false, false, [] {});
+    menu.addItem("Choose image...", [this, report] {
+        cameraChooser_ = std::make_unique<juce::FileChooser>("Image for EZM Camera", camera_.image(),
+                                                             "*.png;*.jpg;*.jpeg;*.bmp;*.gif");
+        cameraChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                    [this, report](const juce::FileChooser& chooser) {
+                                        if (const auto file = chooser.getResult(); file != juce::File())
+                                            report(camera_.setImage(file));
+                                    });
+    });
+    menu.addItem("Clear image", image != juce::File(), false, [this] { camera_.setImage({}); });
+    menu.addItem("Fill (crop the edges)", true, camera_.fit() == Fit::Fill, [this] { camera_.setFit(Fit::Fill); });
+    menu.addItem("Fit (black bars)", true, camera_.fit() == Fit::Fit, [this] { camera_.setFit(Fit::Fit); });
+    if (installation == Installation::Outdated || installation == Installation::Installed) {
+        menu.addSeparator();
+        if (installation == Installation::Outdated)
+            menu.addItem("Update EZM Camera (administrator)...", ready, false, [this, report] { camera_.reinstall(report); });
+        menu.addItem("Uninstall EZM Camera (administrator)...", ready, false, [this, report] { camera_.uninstall(report); });
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraButton_));
 }
 
 void MainComponent::setVirtualDeviceCount(int count)

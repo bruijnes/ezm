@@ -4,6 +4,7 @@
 #include "MainComponent.h"
 #include "RealtimeProcess.h"
 #include "Updater.h"
+#include "VirtualCamera.h"
 #include "VirtualDevices.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -18,7 +19,8 @@ public:
     bool moreThanOneInstanceAllowed() override
     {
         const auto params = getCommandLineParameters();
-        return params.contains(kVirtualCountFlag) || params.contains(kMicCountFlag) || params.contains(Updater::kApplyFlag);
+        return params.contains(kVirtualCountFlag) || params.contains(kMicCountFlag) || params.contains(Updater::kApplyFlag)
+               || params.contains(VirtualCamera::kRegisterFlag) || params.contains(VirtualCamera::kUnregisterFlag);
     }
 
     void initialise(const juce::String& commandLine) override
@@ -31,6 +33,12 @@ public:
         }
         if (const int flag = args.indexOf(kMicCountFlag); flag >= 0) {
             setApplicationReturnValue(VirtualDevices::runConfigureHelper(VirtualDevices::Kind::Mics, args[flag + 1].getIntValue()));
+            quit();
+            return;
+        }
+        // The camera's elevated installer (VirtualCamera.h).
+        if (args.contains(VirtualCamera::kRegisterFlag) || args.contains(VirtualCamera::kUnregisterFlag)) {
+            setApplicationReturnValue(VirtualCamera::runRegisterHelper(args.contains(VirtualCamera::kRegisterFlag)));
             quit();
             return;
         }
