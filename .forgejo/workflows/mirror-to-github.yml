@@ -1,0 +1,52 @@
+# Mirrors every push (all branches and tags, including deletions) from this Forgejo
+# repository to GitHub.
+#
+# Setup in Forgejo (repository Settings → Actions):
+#   - Secret   GH_MIRROR_TOKEN : a GitHub fine-grained token with "Contents: Read and write"
+#                                on the target repository only.
+#   - Variable GH_MIRROR_REPO  : the target repository, e.g. "deepmedia/ezm".
+# Without them the job only prints a notice and succeeds.
+#
+# `runs-on` must match a label of your Forgejo runner (`forgejo-runner` registers
+# "docker" by default); adjust it if yours is called differently.
+name: Mirror to GitHub
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["**"]
+  delete:
+  workflow_dispatch:
+
+concurrency:
+  group: mirror-to-github
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: docker
+    container:
+      image: alpine/git:2.47.2
+    steps:
+      - name: Push all branches and tags to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
+          GH_REPO: ${{ vars.GH_MIRROR_REPO }}
+          SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        shell: sh
+        run: |
+          set -eu
+          if [ -z "${GH_TOKEN}" ] || [ -z "${GH_REPO}" ]; then
+            echo "::notice::GH_MIRROR_TOKEN or GH_MIRROR_REPO not set: nothing mirrored."
+            exit 0
+          fi
+          # A bare copy of every branch and tag in this repository.
+          host="${SOURCE_URL#*://}"
+          git clone --bare --quiet "https://oauth2:${SOURCE_TOKEN}@${host}" source.git
+          cd source.git
+          # Branches and tags only (no refs/pull/*), and remove on GitHub what was removed here.
+          git push --prune --force --quiet \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" \
+            '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          echo "Mirrored to github.com/${GH_REPO}"

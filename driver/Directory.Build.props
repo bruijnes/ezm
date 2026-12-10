@@ -1,0 +1,14 @@
+<Project>
+  <!-- WDK and SDK from NuGet (nuget restore packages.config -PackagesDirectory packages).
+       Paths are anchored to this file, so every project below finds them. -->
+  <PropertyGroup>
+    <EzmWdkPackages>$(MSBuildThisFileDirectory)packages\</EzmWdkPackages>
+    <EzmWdkVersion>10.0.26100.6584</EzmWdkVersion>
+  </PropertyGroup>
+  <Import Project="$(EzmWdkPackages)Microsoft.Windows.WDK.x64.$(EzmWdkVersion)\build\native\Microsoft.Windows.WDK.x64.props"
+          Condition="Exists('$(EzmWdkPackages)Microsoft.Windows.WDK.x64.$(EzmWdkVersion)\build\native\Microsoft.Windows.WDK.x64.props') and '$(Platform)' == 'x64'" />
+  <Import Project="$(EzmWdkPackages)Microsoft.Windows.SDK.CPP.x64.$(EzmWdkVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props"
+          Condition="Exists('$(EzmWdkPackages)Microsoft.Windows.SDK.CPP.x64.$(EzmWdkVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props') and '$(Platform)' == 'x64'" />
+  <Import Project="$(EzmWdkPackages)Microsoft.Windows.SDK.CPP.$(EzmWdkVersion)\build\native\Microsoft.Windows.SDK.cpp.props"
+          Condition="Exists('$(EzmWdkPackages)Microsoft.Windows.SDK.CPP.$(EzmWdkVersion)\build\native\Microsoft.Windows.SDK.cpp.props')" />
+</Project>

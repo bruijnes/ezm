@@ -1,0 +1,489 @@
+; EZM Virtual Audio - virtual playback and recording devices for EZM (Easy Mixer).
+; MS-PL, derived from Microsoft's Simple Audio Sample.
+[Version]
+Signature   = "$Windows NT$"
+Class       = MEDIA
+Provider    = %ProviderName%
+ClassGUID   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+DriverVer   = 12/06/2026, 0.1.0.0
+CatalogFile = EZMVirtualAudio.cat
+PnpLockDown = 1
+
+[SourceDisksNames]
+222="EZM Virtual Audio Driver Disk","",222
+
+[SourceDisksFiles]
+ezmvirtualaudio.sys=222
+
+[SignatureAttributes]
+ezmvirtualaudio.sys=SignatureAttributes.DRM
+
+[SignatureAttributes.DRM]
+DRMLevel=1300
+
+[SignatureAttributes.PETrust]
+PETrust=true
+
+[Manufacturer]
+%MfgName%=EZMVA,NT$ARCH$.10.0...22000
+
+[EZMVA.NT$ARCH$.10.0...22000]
+%EZMVA_SA.DeviceDesc%=EZMVA_SA, ROOT\EZMVirtualAudio
+
+[DestinationDirs]
+EZMVA_SA.CopyList=13 ; 13=Package's DriverStore directory
+
+[EZMVA_SA.CopyList]
+ezmvirtualaudio.sys
+
+[EZMVA_SA.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,ezmvirtualaudio.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%EZMVA_SA.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%EZMVA_SA.DeviceDesc%
+; Endpoint names ("EZM Virtual n"), matched by the topology pins' Name GUIDs.
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000001},Name,,%EZMVA.Ezm1.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000002},Name,,%EZMVA.Ezm2.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000003},Name,,%EZMVA.Ezm3.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000004},Name,,%EZMVA.Ezm4.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000005},Name,,%EZMVA.Ezm5.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000006},Name,,%EZMVA.Ezm6.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000007},Name,,%EZMVA.Ezm7.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000008},Name,,%EZMVA.Ezm8.szPname%
+; Recording endpoint names ("EZM Virtual Mic n").
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000101},Name,,%EZMVA.EzmMic1.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000102},Name,,%EZMVA.EzmMic2.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000103},Name,,%EZMVA.EzmMic3.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000104},Name,,%EZMVA.EzmMic4.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000105},Name,,%EZMVA.EzmMic5.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000106},Name,,%EZMVA.EzmMic6.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000107},Name,,%EZMVA.EzmMic7.szPname%
+HKR,MediaCategories\{6e5a0000-0000-4000-8000-000000000108},Name,,%EZMVA.EzmMic8.szPname%
+
+;======================================================
+; render interfaces: EZM Virtual 1..8
+;======================================================
+[EZMVA.I.WaveEzm1]
+AddReg=EZMVA.I.WaveEzm1.AddReg
+[EZMVA.I.WaveEzm1.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm1.szPname%
+
+[EZMVA.I.TopologyEzm1]
+AddReg=EZMVA.I.TopologyEzm1.AddReg
+[EZMVA.I.TopologyEzm1.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm1.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm2]
+AddReg=EZMVA.I.WaveEzm2.AddReg
+[EZMVA.I.WaveEzm2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm2.szPname%
+
+[EZMVA.I.TopologyEzm2]
+AddReg=EZMVA.I.TopologyEzm2.AddReg
+[EZMVA.I.TopologyEzm2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm2.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm3]
+AddReg=EZMVA.I.WaveEzm3.AddReg
+[EZMVA.I.WaveEzm3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm3.szPname%
+
+[EZMVA.I.TopologyEzm3]
+AddReg=EZMVA.I.TopologyEzm3.AddReg
+[EZMVA.I.TopologyEzm3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm3.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm4]
+AddReg=EZMVA.I.WaveEzm4.AddReg
+[EZMVA.I.WaveEzm4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm4.szPname%
+
+[EZMVA.I.TopologyEzm4]
+AddReg=EZMVA.I.TopologyEzm4.AddReg
+[EZMVA.I.TopologyEzm4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm4.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm5]
+AddReg=EZMVA.I.WaveEzm5.AddReg
+[EZMVA.I.WaveEzm5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm5.szPname%
+
+[EZMVA.I.TopologyEzm5]
+AddReg=EZMVA.I.TopologyEzm5.AddReg
+[EZMVA.I.TopologyEzm5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm5.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm6]
+AddReg=EZMVA.I.WaveEzm6.AddReg
+[EZMVA.I.WaveEzm6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm6.szPname%
+
+[EZMVA.I.TopologyEzm6]
+AddReg=EZMVA.I.TopologyEzm6.AddReg
+[EZMVA.I.TopologyEzm6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm6.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm7]
+AddReg=EZMVA.I.WaveEzm7.AddReg
+[EZMVA.I.WaveEzm7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm7.szPname%
+
+[EZMVA.I.TopologyEzm7]
+AddReg=EZMVA.I.TopologyEzm7.AddReg
+[EZMVA.I.TopologyEzm7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm7.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzm8]
+AddReg=EZMVA.I.WaveEzm8.AddReg
+[EZMVA.I.WaveEzm8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm8.szPname%
+
+[EZMVA.I.TopologyEzm8]
+AddReg=EZMVA.I.TopologyEzm8.AddReg
+[EZMVA.I.TopologyEzm8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.Ezm8.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; capture interfaces: EZM Virtual Mic 1..8
+;======================================================
+[EZMVA.I.WaveEzmMic1]
+AddReg=EZMVA.I.WaveEzmMic1.AddReg
+[EZMVA.I.WaveEzmMic1.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic1.szPname%
+
+[EZMVA.I.TopologyEzmMic1]
+AddReg=EZMVA.I.TopologyEzmMic1.AddReg
+[EZMVA.I.TopologyEzmMic1.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic1.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic2]
+AddReg=EZMVA.I.WaveEzmMic2.AddReg
+[EZMVA.I.WaveEzmMic2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic2.szPname%
+
+[EZMVA.I.TopologyEzmMic2]
+AddReg=EZMVA.I.TopologyEzmMic2.AddReg
+[EZMVA.I.TopologyEzmMic2.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic2.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic3]
+AddReg=EZMVA.I.WaveEzmMic3.AddReg
+[EZMVA.I.WaveEzmMic3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic3.szPname%
+
+[EZMVA.I.TopologyEzmMic3]
+AddReg=EZMVA.I.TopologyEzmMic3.AddReg
+[EZMVA.I.TopologyEzmMic3.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic3.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic4]
+AddReg=EZMVA.I.WaveEzmMic4.AddReg
+[EZMVA.I.WaveEzmMic4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic4.szPname%
+
+[EZMVA.I.TopologyEzmMic4]
+AddReg=EZMVA.I.TopologyEzmMic4.AddReg
+[EZMVA.I.TopologyEzmMic4.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic4.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic5]
+AddReg=EZMVA.I.WaveEzmMic5.AddReg
+[EZMVA.I.WaveEzmMic5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic5.szPname%
+
+[EZMVA.I.TopologyEzmMic5]
+AddReg=EZMVA.I.TopologyEzmMic5.AddReg
+[EZMVA.I.TopologyEzmMic5.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic5.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic6]
+AddReg=EZMVA.I.WaveEzmMic6.AddReg
+[EZMVA.I.WaveEzmMic6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic6.szPname%
+
+[EZMVA.I.TopologyEzmMic6]
+AddReg=EZMVA.I.TopologyEzmMic6.AddReg
+[EZMVA.I.TopologyEzmMic6.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic6.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic7]
+AddReg=EZMVA.I.WaveEzmMic7.AddReg
+[EZMVA.I.WaveEzmMic7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic7.szPname%
+
+[EZMVA.I.TopologyEzmMic7]
+AddReg=EZMVA.I.TopologyEzmMic7.AddReg
+[EZMVA.I.TopologyEzmMic7.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic7.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[EZMVA.I.WaveEzmMic8]
+AddReg=EZMVA.I.WaveEzmMic8.AddReg
+[EZMVA.I.WaveEzmMic8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic8.szPname%
+
+[EZMVA.I.TopologyEzmMic8]
+AddReg=EZMVA.I.TopologyEzmMic8.AddReg
+[EZMVA.I.TopologyEzmMic8.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%EZMVA.EzmMic8.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; EZMVA_SA
+;======================================================
+[EZMVA_SA.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration, WDMAUDIO.Registration
+CopyFiles=EZMVA_SA.CopyList
+AddReg=EZMVA_SA.AddReg
+
+
+[EZMVA_SA.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm1%,     EZMVA.I.WaveEzm1
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm1%,     EZMVA.I.WaveEzm1
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm1%,     EZMVA.I.WaveEzm1
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm1%, EZMVA.I.TopologyEzm1
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm1%, EZMVA.I.TopologyEzm1
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm2%,     EZMVA.I.WaveEzm2
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm2%,     EZMVA.I.WaveEzm2
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm2%,     EZMVA.I.WaveEzm2
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm2%, EZMVA.I.TopologyEzm2
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm2%, EZMVA.I.TopologyEzm2
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm3%,     EZMVA.I.WaveEzm3
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm3%,     EZMVA.I.WaveEzm3
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm3%,     EZMVA.I.WaveEzm3
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm3%, EZMVA.I.TopologyEzm3
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm3%, EZMVA.I.TopologyEzm3
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm4%,     EZMVA.I.WaveEzm4
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm4%,     EZMVA.I.WaveEzm4
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm4%,     EZMVA.I.WaveEzm4
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm4%, EZMVA.I.TopologyEzm4
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm4%, EZMVA.I.TopologyEzm4
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm5%,     EZMVA.I.WaveEzm5
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm5%,     EZMVA.I.WaveEzm5
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm5%,     EZMVA.I.WaveEzm5
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm5%, EZMVA.I.TopologyEzm5
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm5%, EZMVA.I.TopologyEzm5
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm6%,     EZMVA.I.WaveEzm6
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm6%,     EZMVA.I.WaveEzm6
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm6%,     EZMVA.I.WaveEzm6
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm6%, EZMVA.I.TopologyEzm6
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm6%, EZMVA.I.TopologyEzm6
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm7%,     EZMVA.I.WaveEzm7
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm7%,     EZMVA.I.WaveEzm7
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm7%,     EZMVA.I.WaveEzm7
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm7%, EZMVA.I.TopologyEzm7
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm7%, EZMVA.I.TopologyEzm7
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzm8%,     EZMVA.I.WaveEzm8
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveEzm8%,     EZMVA.I.WaveEzm8
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzm8%,     EZMVA.I.WaveEzm8
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzm8%, EZMVA.I.TopologyEzm8
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzm8%, EZMVA.I.TopologyEzm8
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic1%,     EZMVA.I.WaveEzmMic1
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic1%,     EZMVA.I.WaveEzmMic1
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic1%,     EZMVA.I.WaveEzmMic1
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic1%, EZMVA.I.TopologyEzmMic1
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic1%, EZMVA.I.TopologyEzmMic1
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic2%,     EZMVA.I.WaveEzmMic2
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic2%,     EZMVA.I.WaveEzmMic2
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic2%,     EZMVA.I.WaveEzmMic2
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic2%, EZMVA.I.TopologyEzmMic2
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic2%, EZMVA.I.TopologyEzmMic2
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic3%,     EZMVA.I.WaveEzmMic3
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic3%,     EZMVA.I.WaveEzmMic3
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic3%,     EZMVA.I.WaveEzmMic3
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic3%, EZMVA.I.TopologyEzmMic3
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic3%, EZMVA.I.TopologyEzmMic3
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic4%,     EZMVA.I.WaveEzmMic4
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic4%,     EZMVA.I.WaveEzmMic4
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic4%,     EZMVA.I.WaveEzmMic4
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic4%, EZMVA.I.TopologyEzmMic4
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic4%, EZMVA.I.TopologyEzmMic4
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic5%,     EZMVA.I.WaveEzmMic5
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic5%,     EZMVA.I.WaveEzmMic5
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic5%,     EZMVA.I.WaveEzmMic5
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic5%, EZMVA.I.TopologyEzmMic5
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic5%, EZMVA.I.TopologyEzmMic5
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic6%,     EZMVA.I.WaveEzmMic6
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic6%,     EZMVA.I.WaveEzmMic6
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic6%,     EZMVA.I.WaveEzmMic6
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic6%, EZMVA.I.TopologyEzmMic6
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic6%, EZMVA.I.TopologyEzmMic6
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic7%,     EZMVA.I.WaveEzmMic7
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic7%,     EZMVA.I.WaveEzmMic7
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic7%,     EZMVA.I.WaveEzmMic7
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic7%, EZMVA.I.TopologyEzmMic7
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic7%, EZMVA.I.TopologyEzmMic7
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveEzmMic8%,     EZMVA.I.WaveEzmMic8
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveEzmMic8%,     EZMVA.I.WaveEzmMic8
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveEzmMic8%,     EZMVA.I.WaveEzmMic8
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyEzmMic8%, EZMVA.I.TopologyEzmMic8
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyEzmMic8%, EZMVA.I.TopologyEzmMic8
+
+[EZMVA_SA.NT.Services]
+AddService=EZMVirtualAudio,0x00000002,EZMVirtualAudio_Service_Inst
+
+[EZMVirtualAudio_Service_Inst]
+DisplayName=%EZMVA.SvcDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\ezmvirtualaudio.sys
+
+[EZMVA_SA.NT.HW]
+AddReg = AUDIOHW.AddReg
+
+[AUDIOHW.AddReg]
+; FILE_DEVICE_SOUND
+HKR,,DeviceType,0x10001,0x0000001D
+; SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RWX_RES_RWX
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GRGWGX;;;WD)(A;;GRGWGX;;;RC)"
+; Number of EZM Virtual devices (1..8). EZM changes it; NOCLOBBER keeps the choice on reinstall.
+HKR,,EndpointCount,0x00010003,2
+; Number of EZM Virtual Mic devices (0..8), likewise.
+HKR,,MicCount,0x00010003,1
+
+;======================================================
+; WDF
+;======================================================
+[EZMVA_SA.NT.Wdf]
+KmdfService = EZMVirtualAudio, EZMVA_SA_WdfSect
+[EZMVA_SA_WdfSect]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+;Non-localizable
+KSNAME_WaveEzm1="WaveEzm1"
+KSNAME_TopologyEzm1="TopologyEzm1"
+KSNAME_WaveEzm2="WaveEzm2"
+KSNAME_TopologyEzm2="TopologyEzm2"
+KSNAME_WaveEzm3="WaveEzm3"
+KSNAME_TopologyEzm3="TopologyEzm3"
+KSNAME_WaveEzm4="WaveEzm4"
+KSNAME_TopologyEzm4="TopologyEzm4"
+KSNAME_WaveEzm5="WaveEzm5"
+KSNAME_TopologyEzm5="TopologyEzm5"
+KSNAME_WaveEzm6="WaveEzm6"
+KSNAME_TopologyEzm6="TopologyEzm6"
+KSNAME_WaveEzm7="WaveEzm7"
+KSNAME_TopologyEzm7="TopologyEzm7"
+KSNAME_WaveEzm8="WaveEzm8"
+KSNAME_TopologyEzm8="TopologyEzm8"
+KSNAME_WaveEzmMic1="WaveEzmMic1"
+KSNAME_TopologyEzmMic1="TopologyEzmMic1"
+KSNAME_WaveEzmMic2="WaveEzmMic2"
+KSNAME_TopologyEzmMic2="TopologyEzmMic2"
+KSNAME_WaveEzmMic3="WaveEzmMic3"
+KSNAME_TopologyEzmMic3="TopologyEzmMic3"
+KSNAME_WaveEzmMic4="WaveEzmMic4"
+KSNAME_TopologyEzmMic4="TopologyEzmMic4"
+KSNAME_WaveEzmMic5="WaveEzmMic5"
+KSNAME_TopologyEzmMic5="TopologyEzmMic5"
+KSNAME_WaveEzmMic6="WaveEzmMic6"
+KSNAME_TopologyEzmMic6="TopologyEzmMic6"
+KSNAME_WaveEzmMic7="WaveEzmMic7"
+KSNAME_TopologyEzmMic7="TopologyEzmMic7"
+KSNAME_WaveEzmMic8="WaveEzmMic8"
+KSNAME_TopologyEzmMic8="TopologyEzmMic8"
+
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME ="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY = "{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNODETYPE_ANY   = "{00000000-0000-0000-0000-000000000000}"
+PKEY_AudioEndpoint_Association               = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
+
+;Localizable
+ProviderName = "Deep Media"
+MfgName      = "Deep Media"
+MsCopyRight  = "Copyright (C) 2026 Deep Media; MS-PL, based on Microsoft's Simple Audio Sample"
+
+EZMVA_SA.DeviceDesc="EZM Virtual Audio"
+EZMVA.SvcDesc="EZM Virtual Audio Driver"
+
+;; friendly names
+EZMVA.Ezm1.szPname="EZM Virtual 1"
+EZMVA.Ezm2.szPname="EZM Virtual 2"
+EZMVA.Ezm3.szPname="EZM Virtual 3"
+EZMVA.Ezm4.szPname="EZM Virtual 4"
+EZMVA.Ezm5.szPname="EZM Virtual 5"
+EZMVA.Ezm6.szPname="EZM Virtual 6"
+EZMVA.Ezm7.szPname="EZM Virtual 7"
+EZMVA.Ezm8.szPname="EZM Virtual 8"
+EZMVA.EzmMic1.szPname="EZM Virtual Mic 1"
+EZMVA.EzmMic2.szPname="EZM Virtual Mic 2"
+EZMVA.EzmMic3.szPname="EZM Virtual Mic 3"
+EZMVA.EzmMic4.szPname="EZM Virtual Mic 4"
+EZMVA.EzmMic5.szPname="EZM Virtual Mic 5"
+EZMVA.EzmMic6.szPname="EZM Virtual Mic 6"
+EZMVA.EzmMic7.szPname="EZM Virtual Mic 7"
+EZMVA.EzmMic8.szPname="EZM Virtual Mic 8"

@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+cmake_minimum_required(VERSION 3.22)
+project(EZM VERSION 0.2.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(EZM_BUILD_TESTS "Build the core unit tests" ON)
+option(EZM_BUILD_APP "Build the JUCE application (Windows: ASIO/WASAPI/VST3/MIDI/GUI)" OFF)
+
+add_library(ezm_core STATIC
+    core/src/RoutingGraph.cpp
+    core/src/MixEngine.cpp
+    core/src/FaderInterlock.cpp
+    core/src/Resampling.cpp
+    core/src/ClockBridge.cpp
+    core/src/VirtualMicWriter.cpp
+    core/src/VirtualEndpointReader.cpp
+    core/src/mcu/McuProtocol.cpp
+    core/src/mcu/McuSurface.cpp
+)
+# EzmShared.h: the layout of the EZM Virtual Audio driver's shared memory (MIT).
+target_include_directories(ezm_core PUBLIC core/include driver/EZMVirtualAudio/Source/Inc)
+
+# Effect DSP for EZM's own plugins: plain C++, tested with the core.
+include(cmake/RNNoise.cmake)
+add_library(ezm_fx STATIC
+    plugins/arena-voice/ArenaVoiceDsp.cpp
+    plugins/voice-clean/VoiceCleanDsp.cpp
+    plugins/voice-strip/VoiceStripDsp.cpp)
+target_include_directories(ezm_fx PUBLIC plugins/arena-voice plugins/voice-clean plugins/voice-strip)
+target_link_libraries(ezm_fx PUBLIC ezm_rnnoise)
+if(MSVC)
+    target_compile_options(ezm_core PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(ezm_core PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+endif()
+
+if(EZM_BUILD_TESTS)
+    enable_testing()
+    add_executable(ezm_tests
+        tests/TestMain.cpp
+        tests/RoutingGraphTests.cpp
+        tests/MixEngineTests.cpp
+        tests/McuTests.cpp
+        tests/FaderInterlockTests.cpp
+        tests/ClockBridgeTests.cpp
+        tests/VirtualEndpointReaderTests.cpp
+        tests/VirtualMicWriterTests.cpp
+        tests/ArenaVoiceTests.cpp
+        tests/VoiceCleanTests.cpp
+        tests/VoiceStripTests.cpp
+    )
+    target_link_libraries(ezm_tests PRIVATE ezm_core ezm_fx)
+    add_test(NAME ezm_tests COMMAND ezm_tests)
+endif()
+
+if(EZM_BUILD_APP)
+    add_subdirectory(app)
+endif()
+
+# Diagnostic tool for the EZM Virtual Audio driver (Windows only).
+if(WIN32)
+    add_executable(ezm-virtual-probe tools/virtual-probe/VirtualProbe.cpp)
+    target_link_libraries(ezm-virtual-probe PRIVATE ezm_core)
+    add_executable(ezm-virtual-mic-probe tools/virtual-mic-probe/VirtualMicProbe.cpp)
+    target_link_libraries(ezm-virtual-mic-probe PRIVATE ezm_core)
+endif()

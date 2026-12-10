@@ -1,0 +1,37 @@
+/*++
+
+Copyright (c) Microsoft Corporation All Rights Reserved
+
+Module Name:
+
+    EZMVirtualAudio.rc (was SimpleAudioSample.rc)
+
+Abstract:
+
+    Version information of the EZM Virtual Audio driver (MS-PL, derived from
+    Microsoft's Simple Audio Sample).
+
+--*/
+
+#include <windows.h>
+
+#include <ntverp.h>
+
+// Not a Microsoft product: our own company and product names.
+#undef VER_COMPANYNAME_STR
+#undef VER_PRODUCTNAME_STR
+#define VER_COMPANYNAME_STR         "Deep Media"
+#define VER_PRODUCTNAME_STR         "EZM Virtual Audio"
+
+#define VER_FILETYPE                VFT_DRV
+#define VER_FILESUBTYPE             VFT2_DRV_SOUND
+#define VER_FILEDESCRIPTION_STR     "EZM Virtual Audio Driver"
+#define VER_INTERNALNAME_STR        "EZMVirtualAudio.sys"
+#define VER_ORIGINALFILENAME_STR    "EZMVirtualAudio.sys"
+
+#define VER_LEGALCOPYRIGHT_YEARS    "2013"
+#define VER_LEGALCOPYRIGHT_STR      "Copyright (C) Microsoft Corp. " VER_LEGALCOPYRIGHT_YEARS ", Deep Media 2026. MS-PL."
+
+#include "common.ver"
+
+
