@@ -18,6 +18,7 @@ add_library(ezm_core STATIC
     core/src/VirtualMicWriter.cpp
     core/src/VirtualEndpointReader.cpp
     core/src/CameraFrame.cpp
+    core/src/WebSocket.cpp
     core/src/mcu/McuProtocol.cpp
     core/src/mcu/McuSurface.cpp
 )
@@ -50,6 +51,7 @@ if(EZM_BUILD_TESTS)
         tests/VirtualEndpointReaderTests.cpp
         tests/VirtualMicWriterTests.cpp
         tests/CameraFrameTests.cpp
+        tests/WebSocketTests.cpp
         tests/ArenaVoiceTests.cpp
         tests/VoiceCleanTests.cpp
         tests/VoiceStripTests.cpp
