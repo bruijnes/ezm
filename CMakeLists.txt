@@ -17,6 +17,7 @@ add_library(ezm_core STATIC
     core/src/ClockBridge.cpp
     core/src/VirtualMicWriter.cpp
     core/src/VirtualEndpointReader.cpp
+    core/src/CameraFrame.cpp
     core/src/mcu/McuProtocol.cpp
     core/src/mcu/McuSurface.cpp
 )
@@ -48,6 +49,7 @@ if(EZM_BUILD_TESTS)
         tests/ClockBridgeTests.cpp
         tests/VirtualEndpointReaderTests.cpp
         tests/VirtualMicWriterTests.cpp
+        tests/CameraFrameTests.cpp
         tests/ArenaVoiceTests.cpp
         tests/VoiceCleanTests.cpp
         tests/VoiceStripTests.cpp
@@ -66,4 +68,12 @@ if(WIN32)
     target_link_libraries(ezm-virtual-probe PRIVATE ezm_core)
     add_executable(ezm-virtual-mic-probe tools/virtual-mic-probe/VirtualMicProbe.cpp)
     target_link_libraries(ezm-virtual-mic-probe PRIVATE ezm_core)
+endif()
+
+# "EZM Camera" (Windows 11 virtual camera): the media source DLL and its probe tool.
+if(WIN32)
+    add_subdirectory(camera)
+    add_executable(ezm-camera-probe tools/camera-probe/CameraProbe.cpp)
+    target_link_libraries(ezm-camera-probe PRIVATE ezm_core ezm_camera_ids)
+    target_compile_definitions(ezm-camera-probe PRIVATE UNICODE _UNICODE)
 endif()
