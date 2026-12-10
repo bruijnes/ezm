@@ -33,6 +33,7 @@ target_sources(EZM PRIVATE
     src/Updater.cpp
     src/VirtualDevices.cpp
     src/VirtualCamera.cpp
+    src/BrowserVideo.cpp
     src/RealtimeProcess.cpp
     src/MainComponent.cpp)
 
@@ -70,6 +71,11 @@ if(WIN32)
     add_custom_command(TARGET EZM POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:EZMCamera> $<TARGET_FILE_DIR:EZM>)
 endif()
+
+# EZM's browser extension for "browser video" (BrowserVideo.h): next to EZM.exe, so that
+# the person can load it in Chrome or Edge from there (Load unpacked).
+add_custom_command(TARGET EZM POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${PROJECT_SOURCE_DIR}/browser-extension $<TARGET_FILE_DIR:EZM>/browser-extension)
 
 # Tests for the app layer (session model), built and run where the app is built.
 juce_add_console_app(ezm_app_tests PRODUCT_NAME "ezm_app_tests")

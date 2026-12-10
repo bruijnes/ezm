@@ -1244,6 +1244,18 @@ void MainComponent::showCameraMenu()
     menu.addItem("Enable EZM Camera", ready, camera_.enabled(),
                  [this, report, on = !camera_.enabled()] { camera_.setEnabled(on, report); });
     menu.addSeparator();
+    using VirtualCamera::Source;
+    menu.addItem("Source: Image", true, camera_.source() == Source::Image, [this] { camera_.setSource(Source::Image); });
+    menu.addItem("Source: Browser video", true, camera_.source() == Source::Browser,
+                 [this] { camera_.setSource(Source::Browser); });
+    if (camera_.source() == Source::Browser) {
+        menu.addItem("Browser: " + (camera_.enabled() ? camera_.browserStatus() : juce::String("enable EZM Camera first")), false,
+                     false, [] {});
+        menu.addItem("Pairing code: " + camera_.pairingCode(), false, false, [] {});
+        menu.addItem("New pairing code", [this] { camera_.newPairingCode(); });
+    }
+    menu.addItem("How to install the browser extension...", [this] { showBrowserExtensionHelp(); });
+    menu.addSeparator();
     const auto& image = camera_.image();
     menu.addItem(image == juce::File() ? juce::String("(no image)") : "Image: " + image.getFileName(), false, false, [] {});
     menu.addItem("Choose image...", [this, report] {
@@ -1266,6 +1278,36 @@ void MainComponent::showCameraMenu()
         menu.addItem("Uninstall EZM Camera (administrator)...", ready, false, [this, report] { camera_.uninstall(report); });
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraButton_));
+}
+
+void MainComponent::showBrowserExtensionHelp()
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("browser-extension");
+    const juce::String text =
+        "EZM Camera can show a video that plays in Chrome or Edge (YouTube, for example).\n\n"
+        "Once: install EZM's browser extension\n"
+        "1. Open chrome://extensions (Edge: edge://extensions).\n"
+        "2. Turn on Developer mode.\n"
+        "3. Click \"Load unpacked\" and choose this folder:\n   "
+        + folder.getFullPathName()
+        + "\n4. Click the EZM Camera extension's button (pin it from the puzzle-piece menu), "
+          "enter the pairing code from EZM's Camera menu ("
+        + camera_.pairingCode()
+        + ") and click Save.\n\n"
+          "Each time\n"
+          "- In EZM: Camera > Enable EZM Camera, and Source: Browser video.\n"
+          "- In the browser: start the video, then right-click it and choose \"Send video to EZM Camera\" "
+          "(on YouTube right-click twice for the browser's own menu), or click the extension's button and "
+          "pick the video. \"Stop sending\" is in the same places.\n\n"
+          "While the video is paused or nothing arrives, EZM Camera shows the image. Keep the browser "
+          "window visible (not minimized): browsers slow down or stop video in hidden tabs. Protected "
+          "(DRM) video such as Netflix cannot be sent.\n\n"
+          "Sound: let the browser play to one of the EZM Virtual devices (Windows sound settings, "
+          "or the site's own output choice) and route that channel in EZM as usual.";
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::InfoIcon, "EZM Camera: browser video", text, "Show folder", "Close",
+                                       this, juce::ModalCallbackFunction::create([folder](int result) {
+                                           if (result == 1 && folder.isDirectory()) folder.revealToUser();
+                                       }));
 }
 
 void MainComponent::setVirtualDeviceCount(int count)

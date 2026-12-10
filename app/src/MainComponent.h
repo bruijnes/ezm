@@ -55,6 +55,7 @@ private:
     void showSessionMenu();
     void showSurfaceMenu();
     void showCameraMenu();
+    void showBrowserExtensionHelp();
     void updateStatus();
 
     // Which channels are in use, for "Hide inactive" in the Faders dialog.

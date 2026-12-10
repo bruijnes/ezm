@@ -11,8 +11,9 @@
 
 // "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
 // OBS, browsers) can pick like a webcam. Its media source, EZMCamera.dll (camera/), runs
-// in the Windows Camera Frame Server and shows what EZM shares with it: for now a still
-// image the person chose, scaled to 1280x720 (ezm/CameraFrame.h).
+// in the Windows Camera Frame Server and shows what EZM shares with it: a still image the
+// person chose, or a video playing in their browser (BrowserVideo.h), scaled to 1280x720
+// (ezm/CameraFrame.h).
 //
 // Admin is needed once: the DLL's COM class must be registered machine-wide, so EZM runs
 // itself elevated with kRegisterFlag (as it does for the audio driver). That copies the
@@ -28,6 +29,13 @@ inline constexpr const char* kUnregisterFlag = "--ezm-unregister-camera";
 
 // The elevated side, run from main() for those flags. Returns a process exit code.
 int runRegisterHelper(bool install);
+
+// What the camera shows.
+enum class Source
+{
+    Image,   // the chosen image
+    Browser, // a <video> the browser extension sends (the image while none arrives)
+};
 
 enum class Fit
 {
@@ -51,8 +59,12 @@ juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height
 
 } // namespace VirtualCamera
 
-// The camera as EZM's settings describe it: enabled, the image and how it fits. Writes the
-// frame into the shared memory when it changes and a heartbeat every second.
+class BrowserVideoServer;
+
+// The camera as EZM's settings describe it: enabled, the source, the image and how it
+// fits. Writes the frame into the shared memory when it changes and a heartbeat every
+// second. While the camera is enabled it also runs the browser video server (on
+// 127.0.0.1 only), so that the extension can connect and tell what EZM shows.
 class CameraOutput final : private juce::Timer
 {
 public:
@@ -79,6 +91,15 @@ public:
     bool mirror() const noexcept { return mirror_; }
     void setMirror(bool mirror);
 
+    VirtualCamera::Source source() const noexcept { return sourceKind_; }
+    void setSource(VirtualCamera::Source source);
+    // Browser video: the server's state for the menu ("connected, 30 fps", ...), the code
+    // the extension must send, and the port it listens on (127.0.0.1).
+    juce::String browserStatus() const;
+    const juce::String& pairingCode() const noexcept { return pairingCode_; }
+    void newPairingCode();
+    int browserPort() const noexcept { return browserPort_; }
+
     // One line for the menu: "On", "Off", "Not installed", ...
     juce::String describe() const;
 
@@ -88,6 +109,7 @@ private:
     void publish();
     bool openSection();
     void closeSection();
+    void updateBrowserServer();
     void runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done);
 
     juce::PropertiesFile& settings_;
@@ -98,9 +120,17 @@ private:
     VirtualCamera::Fit fit_ = VirtualCamera::Fit::Fill;
     bool mirror_ = false;
     juce::Image source_;  // the loaded image
-    juce::Image frame_;   // what the camera shows (null: idle)
-    bool dirty_ = true;   // frame_ not published yet
-    int ticks_ = 0;
+    juce::Image frame_;   // the image as the camera shows it (null: idle)
+    bool dirty_ = true;   // what the camera shows changed, not published yet
+    juce::uint32 lastHeartbeat_ = 0;
+
+    VirtualCamera::Source sourceKind_ = VirtualCamera::Source::Image;
+    juce::String pairingCode_;
+    int browserPort_ = 0;
+    std::unique_ptr<BrowserVideoServer> browser_;
+    juce::Image browserFrame_;      // the latest browser frame, as the camera shows it
+    juce::uint64 browserSerial_ = 0;
+    bool showingBrowser_ = false;   // browserFrame_ rather than frame_
 
     struct Section;
     std::unique_ptr<Section> section_;

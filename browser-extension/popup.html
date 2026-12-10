@@ -1,0 +1,47 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>EZM Camera</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" width="20" height="20">
+    <h1>EZM Camera</h1>
+  </header>
+
+  <section id="status" class="status idle">
+    <div id="status-text">Not sending.</div>
+    <button id="stop" hidden>Stop sending</button>
+  </section>
+
+  <section id="pairing" hidden>
+    <h2>Pair with EZM</h2>
+    <p>In EZM, open <b>Camera</b> and choose <b>Source: Browser video</b>. Enter the pairing code shown there.</p>
+    <div class="row">
+      <input id="code" type="text" maxlength="12" placeholder="Pairing code" autocomplete="off" spellcheck="false">
+      <button id="save" class="primary">Save</button>
+    </div>
+  </section>
+
+  <section id="videos-section">
+    <h2>Videos on this page</h2>
+    <ul id="videos"></ul>
+    <p id="videos-note" class="note"></p>
+  </section>
+
+  <footer>
+    <span id="paired"></span>
+    <button id="change" class="link" hidden>Change pairing code</button>
+    <details>
+      <summary>Advanced</summary>
+      <label>EZM port <input id="port" type="number" min="1024" max="65535"></label>
+      <button id="save-port">Save</button>
+      <p class="note">Only change this when EZM's settings use another port than 47851.</p>
+    </details>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>

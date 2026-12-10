@@ -2,10 +2,15 @@
 // Copyright (C) 2026 Deep Media
 #include "VirtualCamera.h"
 
+#include "BrowserVideo.h"
+
 #include <EzmCamera.h>
 #include <ezm/CameraFrame.h>
+#include <ezm/WebSocket.h>
 
 #include <juce_data_structures/juce_data_structures.h>
+
+#include <random>
 
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
@@ -29,6 +34,18 @@ constexpr const char* kEnabledKey = "cameraEnabled";
 constexpr const char* kImageKey = "cameraImage";
 constexpr const char* kFitKey = "cameraFit"; // "fill" or "fit"
 constexpr const char* kMirrorKey = "cameraMirror";
+constexpr const char* kSourceKey = "cameraSource"; // "image" or "browser"
+constexpr const char* kPairingCodeKey = "browserVideoCode";
+constexpr const char* kBrowserPortKey = "browserVideoPort";
+// Browser video: after this long without a frame (paused, tab closed) the image shows again.
+constexpr juce::uint32 kBrowserFrameTimeoutMs = 1000;
+
+juce::String freshPairingCode()
+{
+    std::random_device device;
+    const auto bits = (static_cast<std::uint64_t>(device()) << 32) ^ device();
+    return juce::String(ezm::browservideo::makePairingCode(bits));
+}
 
 juce::String describeHelperExitCode(int code)
 {
@@ -308,8 +325,20 @@ struct CameraOutput::Section
     std::unique_ptr<ezm::camera::FrameWriter> writer;
 };
 
-CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
+CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings), browser_(std::make_unique<BrowserVideoServer>())
 {
+    sourceKind_ = settings_.getValue(kSourceKey, "image") == "browser" ? VirtualCamera::Source::Browser : VirtualCamera::Source::Image;
+    pairingCode_ = settings_.getValue(kPairingCodeKey);
+    if (ezm::browservideo::normalizeCode(pairingCode_.toStdString()).size() != ezm::browservideo::kCodeLength) {
+        pairingCode_ = freshPairingCode();
+        settings_.setValue(kPairingCodeKey, pairingCode_);
+        settings_.saveIfNeeded();
+    }
+    browser_->setPairingCode(pairingCode_);
+    // Settings file only (no menu): another port when 47851 is taken on this computer;
+    // the extension's popup has the same setting.
+    browserPort_ = settings_.getIntValue(kBrowserPortKey, ezm::browservideo::kDefaultPort);
+    if (browserPort_ < 1024 || browserPort_ > 65535) browserPort_ = ezm::browservideo::kDefaultPort;
     enabled_ = settings_.getBoolValue(kEnabledKey, false);
     fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
     mirror_ = settings_.getBoolValue(kMirrorKey, false);
@@ -319,16 +348,17 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
         if (!source_.isValid()) source_ = VirtualCamera::loadWithWic(imageFile_);
     }
     rebuildFrame();
+    updateBrowserServer();
     // The camera normally exists already (system lifetime); starting it again is harmless
     // and brings it back if it was removed elsewhere (Settings > Cameras).
     if (enabled_ && VirtualCamera::installation() != VirtualCamera::Installation::NotInstalled)
         runInBackground([] { return VirtualCamera::withCamera(false); }, nullptr);
-    startTimerHz(4);
 }
 
 CameraOutput::~CameraOutput()
 {
     stopTimer();
+    browser_->stop();
     // EZM is going: show the idle frame now rather than after the heartbeat times out.
     if (section_ && section_->writer) section_->writer->clear(VirtualCamera::wallClock());
     closeSection();
@@ -448,6 +478,36 @@ void CameraOutput::setMirror(bool mirror)
     rebuildFrame();
 }
 
+void CameraOutput::setSource(VirtualCamera::Source source)
+{
+    if (source == sourceKind_) return;
+    sourceKind_ = source;
+    settings_.setValue(kSourceKey, source == VirtualCamera::Source::Browser ? "browser" : "image");
+    settings_.saveIfNeeded();
+    timerCallback(); // switch to (or away from) the browser frame now
+}
+
+juce::String CameraOutput::browserStatus() const { return browser_->describe(); }
+
+void CameraOutput::newPairingCode()
+{
+    pairingCode_ = freshPairingCode();
+    settings_.setValue(kPairingCodeKey, pairingCode_);
+    settings_.saveIfNeeded();
+    browser_->setPairingCode(pairingCode_);
+}
+
+void CameraOutput::updateBrowserServer()
+{
+    const bool browser = sourceKind_ == VirtualCamera::Source::Browser;
+    if (enabled_) browser_->start(browserPort_);
+    else browser_->stop();
+    browser_->setCameraState(browser, enabled_);
+    // Browser frames come at up to 30 per second: poll for them often enough.
+    const int interval = enabled_ && browser ? 15 : 250;
+    if (getTimerInterval() != interval) startTimer(interval);
+}
+
 juce::String CameraOutput::describe() const
 {
     using VirtualCamera::Installation;
@@ -460,6 +520,7 @@ juce::String CameraOutput::describe() const
     }
     if (!enabled_) return "Off";
     if (lastError_.isNotEmpty()) return "Error: " + lastError_;
+    if (sourceKind_ == VirtualCamera::Source::Browser && showingBrowser_) return "On (browser video)";
     return source_.isValid() ? "On" : "On (no image)";
 }
 
@@ -468,6 +529,7 @@ void CameraOutput::rebuildFrame()
     frame_ = source_.isValid() ? VirtualCamera::renderFrame(source_, fit_, static_cast<int>(ezm::camera::kWidth),
                                                             static_cast<int>(ezm::camera::kHeight), mirror_)
                                : juce::Image();
+    browser_->setRender(fit_, mirror_); // from the next browser frame on
     dirty_ = true;
 }
 
@@ -511,8 +573,9 @@ void CameraOutput::publish()
 {
     if (!section_ || !section_->writer) return;
     const auto now = VirtualCamera::wallClock();
-    if (frame_.isValid()) {
-        const juce::Image::BitmapData data(frame_, juce::Image::BitmapData::readOnly);
+    const auto& shown = showingBrowser_ ? browserFrame_ : frame_;
+    if (shown.isValid()) {
+        const juce::Image::BitmapData data(shown, juce::Image::BitmapData::readOnly);
         section_->writer->write(data.getLinePointer(0), static_cast<std::size_t>(data.lineStride), now);
     } else {
         section_->writer->clear(now);
@@ -522,6 +585,7 @@ void CameraOutput::publish()
 
 void CameraOutput::timerCallback()
 {
+    updateBrowserServer();
     if (!enabled_) {
         if (section_) {
             section_->writer->clear(VirtualCamera::wallClock());
@@ -530,6 +594,24 @@ void CameraOutput::timerCallback()
         return;
     }
     if (!section_ && !openSection()) return;
+    if (sourceKind_ == VirtualCamera::Source::Browser) {
+        juce::Image frame;
+        const bool fresh = browser_->msSinceLastFrame() <= kBrowserFrameTimeoutMs;
+        if (browser_->takeFrame(frame, browserSerial_) && fresh) {
+            browserFrame_ = frame;
+            showingBrowser_ = true;
+            dirty_ = true;
+        } else if (showingBrowser_ && !fresh) {
+            showingBrowser_ = false; // nothing new for a second: back to the image
+            dirty_ = true;
+        }
+    } else if (showingBrowser_) {
+        showingBrowser_ = false;
+        dirty_ = true;
+    }
     if (dirty_) publish();
-    if (++ticks_ % 4 == 0) section_->writer->heartbeat(VirtualCamera::wallClock());
+    if (const auto now = juce::Time::getMillisecondCounter(); now - lastHeartbeat_ >= 1000) {
+        lastHeartbeat_ = now;
+        section_->writer->heartbeat(VirtualCamera::wallClock());
+    }
 }
