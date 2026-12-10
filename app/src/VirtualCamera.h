@@ -46,7 +46,8 @@ enum class Installation
 Installation installation();
 
 // Scales `image` into a frame of width x height (black where the image does not reach).
-juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height);
+// mirror: flip left-right (a self-view that reads as mirrored, or text on the image).
+juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height, bool mirror = false);
 
 } // namespace VirtualCamera
 
@@ -75,6 +76,8 @@ public:
     juce::String setImage(const juce::File& file);
     VirtualCamera::Fit fit() const noexcept { return fit_; }
     void setFit(VirtualCamera::Fit fit);
+    bool mirror() const noexcept { return mirror_; }
+    void setMirror(bool mirror);
 
     // One line for the menu: "On", "Off", "Not installed", ...
     juce::String describe() const;
@@ -93,6 +96,7 @@ private:
     juce::String lastError_;
     juce::File imageFile_;
     VirtualCamera::Fit fit_ = VirtualCamera::Fit::Fill;
+    bool mirror_ = false;
     juce::Image source_;  // the loaded image
     juce::Image frame_;   // what the camera shows (null: idle)
     bool dirty_ = true;   // frame_ not published yet

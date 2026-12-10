@@ -1258,6 +1258,7 @@ void MainComponent::showCameraMenu()
     menu.addItem("Clear image", image != juce::File(), false, [this] { camera_.setImage({}); });
     menu.addItem("Fill (crop the edges)", true, camera_.fit() == Fit::Fill, [this] { camera_.setFit(Fit::Fill); });
     menu.addItem("Fit (black bars)", true, camera_.fit() == Fit::Fit, [this] { camera_.setFit(Fit::Fit); });
+    menu.addItem("Mirror (flip left-right)", true, camera_.mirror(), [this] { camera_.setMirror(!camera_.mirror()); });
     if (installation == Installation::Outdated || installation == Installation::Installed) {
         menu.addSeparator();
         if (installation == Installation::Outdated)

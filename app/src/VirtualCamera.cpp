@@ -28,6 +28,7 @@ namespace {
 constexpr const char* kEnabledKey = "cameraEnabled";
 constexpr const char* kImageKey = "cameraImage";
 constexpr const char* kFitKey = "cameraFit"; // "fill" or "fit"
+constexpr const char* kMirrorKey = "cameraMirror";
 
 juce::String describeHelperExitCode(int code)
 {
@@ -57,7 +58,7 @@ juce::File installDir()
 
 namespace VirtualCamera {
 
-juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height)
+juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height, bool mirror)
 {
     juce::Image frame(juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
     juce::Graphics g(frame);
@@ -74,6 +75,8 @@ juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height
     while (source.getWidth() > 2 * target.getWidth() + 2 && source.getHeight() > 2 * target.getHeight() + 2)
         source = source.rescaled(source.getWidth() / 2, source.getHeight() / 2, juce::Graphics::highResamplingQuality);
     g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+    if (mirror) // flip left-right around the frame's centre
+        g.addTransform(juce::AffineTransform::scale(-1.0f, 1.0f).translated(static_cast<float>(width), 0.0f));
     g.drawImage(source, target, juce::RectanglePlacement::stretchToFit);
     return frame;
 }
@@ -309,6 +312,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
 {
     enabled_ = settings_.getBoolValue(kEnabledKey, false);
     fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
+    mirror_ = settings_.getBoolValue(kMirrorKey, false);
     if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
         imageFile_ = juce::File(path);
         source_ = juce::ImageFileFormat::loadFrom(imageFile_);
@@ -435,6 +439,15 @@ void CameraOutput::setFit(VirtualCamera::Fit fit)
     rebuildFrame();
 }
 
+void CameraOutput::setMirror(bool mirror)
+{
+    if (mirror == mirror_) return;
+    mirror_ = mirror;
+    settings_.setValue(kMirrorKey, mirror);
+    settings_.saveIfNeeded();
+    rebuildFrame();
+}
+
 juce::String CameraOutput::describe() const
 {
     using VirtualCamera::Installation;
@@ -453,7 +466,7 @@ juce::String CameraOutput::describe() const
 void CameraOutput::rebuildFrame()
 {
     frame_ = source_.isValid() ? VirtualCamera::renderFrame(source_, fit_, static_cast<int>(ezm::camera::kWidth),
-                                                            static_cast<int>(ezm::camera::kHeight))
+                                                            static_cast<int>(ezm::camera::kHeight), mirror_)
                                : juce::Image();
     dirty_ = true;
 }
