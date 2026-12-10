@@ -49,7 +49,7 @@ HRESULT makeType(const GUID& subtype, IMFMediaType** out)
 class MediaStream::Pacer final : public IMFAsyncCallback
 {
 public:
-    explicit Pacer(MediaStream* stream) : stream_(stream) {}
+    Pacer(MediaStream* stream, std::uint64_t generation) : stream_(stream), generation_(generation) {}
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
         if (ppv == nullptr) return E_POINTER;
@@ -65,7 +65,7 @@ public:
     STDMETHODIMP GetParameters(DWORD*, DWORD*) override { return E_NOTIMPL; }
     STDMETHODIMP Invoke(IMFAsyncResult*) override
     {
-        stream_->onPaced();
+        stream_->onPaced(generation_);
         return S_OK;
     }
 
@@ -74,6 +74,7 @@ private:
     ObjectCount count_;
     LONG refs_ = 1;
     ComPtr<MediaStream> stream_;
+    std::uint64_t generation_;
 };
 
 HRESULT MediaStream::create(IMFMediaSource* source, DWORD id, MediaStream** out)
@@ -81,8 +82,11 @@ HRESULT MediaStream::create(IMFMediaSource* source, DWORD id, MediaStream** out)
     if (out == nullptr) return E_POINTER;
     *out = nullptr;
     ComPtr<MediaStream> stream;
-    stream.Attach(new (std::nothrow) MediaStream());
-    if (!stream) return E_OUTOFMEMORY;
+    try {
+        stream.Attach(new MediaStream()); // FrameSource allocates its idle frame
+    } catch (...) {
+        return E_OUTOFMEMORY;
+    }
     const HRESULT hr = stream->initialize(source, id);
     if (FAILED(hr)) return hr;
     *out = stream.Detach();
@@ -195,30 +199,52 @@ STDMETHODIMP MediaStream::RequestSample(IUnknown* token)
     if (nextDue_ < now - kFrameDuration) nextDue_ = now; // fell behind (or first frame): no burst
     const LONGLONG wait = nextDue_ - now;
     nextDue_ += kFrameDuration;
-    if (wait < 10'000 && pending_.empty()) return deliver(token); // under 1 ms early
+    try {
+        if (wait < 10'000 && pending_.empty()) { // under 1 ms early
+            const HRESULT hr = deliver(token);
+            // All samples still with the app: try again a frame later instead of failing.
+            return hr == MF_E_SAMPLEALLOCATOR_EMPTY ? schedule(token, kFrameDuration, false) : hr;
+        }
+        return schedule(token, wait, false);
+    } catch (...) {
+        return E_OUTOFMEMORY;
+    }
+}
 
+HRESULT MediaStream::schedule(IUnknown* token, LONGLONG wait, bool front)
+{
     Pending item;
     item.token = token;
+    item.generation = generation_;
     ComPtr<IMFAsyncResult> result;
-    auto* pacer = new (std::nothrow) Pacer(this);
+    auto* pacer = new (std::nothrow) Pacer(this, generation_);
     if (pacer == nullptr) return E_OUTOFMEMORY;
     HRESULT hr = MFCreateAsyncResult(nullptr, pacer, nullptr, &result);
     if (SUCCEEDED(hr)) hr = MFScheduleWorkItemEx(result.Get(), -std::max<LONGLONG>(1, wait / 10'000), &item.key);
     pacer->Release();
-    if (FAILED(hr)) return deliver(token);
-    pending_.push_back(std::move(item));
+    if (FAILED(hr)) return front ? hr : deliver(token);
+    if (front)
+        pending_.push_front(std::move(item));
+    else
+        pending_.push_back(std::move(item));
     return S_OK;
 }
 
-void MediaStream::onPaced()
+void MediaStream::onPaced(std::uint64_t generation)
 {
     std::lock_guard lock(lock_);
-    if (pending_.empty()) return;
-    auto item = std::move(pending_.front());
-    pending_.pop_front();
-    if (queue_ && state_ == MF_STREAM_STATE_RUNNING) {
-        const HRESULT hr = deliver(item.token.Get());
-        if (FAILED(hr)) queue_->QueueEventParamVar(MEError, GUID_NULL, hr, nullptr);
+    // A callback from before a stop or pause (cancelled too late): not for this run.
+    if (generation != generation_ || pending_.empty()) return;
+    try {
+        auto item = std::move(pending_.front());
+        pending_.pop_front();
+        if (queue_ && state_ == MF_STREAM_STATE_RUNNING) {
+            HRESULT hr = deliver(item.token.Get());
+            if (hr == MF_E_SAMPLEALLOCATOR_EMPTY) hr = schedule(item.token.Get(), kFrameDuration, true);
+            if (FAILED(hr)) queue_->QueueEventParamVar(MEError, GUID_NULL, hr, nullptr);
+        }
+    } catch (...) {
+        if (queue_) queue_->QueueEventParamVar(MEError, GUID_NULL, E_OUTOFMEMORY, nullptr);
     }
 }
 
@@ -226,11 +252,15 @@ void MediaStream::cancelPending()
 {
     for (auto& item : pending_) MFCancelWorkItem(item.key);
     pending_.clear();
+    ++generation_;
 }
 
 HRESULT MediaStream::newSample(IMFSample** sample)
 {
-    if (allocator_) return allocator_->AllocateSample(sample);
+    if (allocator_) {
+        const HRESULT hr = allocator_->AllocateSample(sample);
+        if (hr != MF_E_NOT_INITIALIZED) return hr;
+    }
     // No allocator from the Frame Server (a test that loads the source itself): our own.
     ComPtr<IMFSample> own;
     ComPtr<IMFMediaBuffer> buffer;
@@ -276,7 +306,9 @@ HRESULT MediaStream::deliver(IUnknown* token)
         hr = buffer->SetCurrentLength(format_ == FrameSource::Format::Nv12 ? kWidth * kHeight * 3 / 2 : kStride * kHeight);
     if (SUCCEEDED(hr)) hr = sample->SetSampleTime(MFGetSystemTime());
     if (SUCCEEDED(hr)) hr = sample->SetSampleDuration(kFrameDuration);
-    if (SUCCEEDED(hr) && token != nullptr) hr = sample->SetUnknown(MFSampleExtension_Token, token);
+    // Samples are recycled: never leave the previous request's token on one.
+    if (SUCCEEDED(hr)) hr = token != nullptr ? sample->SetUnknown(MFSampleExtension_Token, token) : S_OK;
+    if (SUCCEEDED(hr) && token == nullptr) sample->DeleteItem(MFSampleExtension_Token);
     if (SUCCEEDED(hr)) hr = queue_->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, sample.Get());
     return hr;
 }
@@ -363,8 +395,12 @@ HRESULT MediaStream::setAllocator(IUnknown* allocator)
 {
     if (allocator == nullptr) return E_POINTER;
     std::lock_guard lock(lock_);
+    if (allocator_) allocator_->UninitializeSampleAllocator();
     allocator_.Reset();
-    return allocator->QueryInterface(IID_PPV_ARGS(&allocator_));
+    const HRESULT hr = allocator->QueryInterface(IID_PPV_ARGS(&allocator_));
+    // Arrived after the start: set it up for the running type now.
+    if (SUCCEEDED(hr) && state_ == MF_STREAM_STATE_RUNNING && type_) return allocator_->InitializeSampleAllocator(10, type_.Get());
+    return hr;
 }
 
 } // namespace ezmcam

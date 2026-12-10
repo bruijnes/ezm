@@ -57,7 +57,8 @@ private:
     void cancelPending(); // under lock_
     class Pacer;
     friend class Pacer;
-    void onPaced(); // a paced request is due
+    void onPaced(std::uint64_t generation); // a paced request is due
+    HRESULT schedule(IUnknown* token, LONGLONG wait, bool front); // under lock_
 
     ObjectCount count_;
     LONG refs_ = 1;
@@ -76,7 +77,9 @@ private:
     {
         ComPtr<IUnknown> token;
         MFWORKITEM_KEY key = 0;
+        std::uint64_t generation = 0;
     };
+    std::uint64_t generation_ = 0; // counts cancelPending()
     std::deque<Pending> pending_;
 };
 

@@ -38,6 +38,7 @@ juce::String describeHelperExitCode(int code)
     case 4: return "Could not copy EZMCamera.dll to Program Files.";
     case 5: return "Could not register the camera (registry).";
     case 6: return "Windows did not start the installer (was the administrator prompt cancelled?).";
+    case 7: return "The camera installer did not finish within a minute.";
     default: return "The camera installer failed (code " + juce::String(code) + ").";
     }
 }
@@ -152,9 +153,9 @@ juce::String runElevated(const char* flag)
     info.lpParameters = parameters.toWideCharPointer();
     info.nShow = SW_HIDE;
     if (!ShellExecuteExW(&info) || info.hProcess == nullptr) return describeHelperExitCode(6);
-    WaitForSingleObject(info.hProcess, 60'000);
     DWORD code = 1;
-    GetExitCodeProcess(info.hProcess, &code);
+    if (WaitForSingleObject(info.hProcess, 60'000) != WAIT_OBJECT_0) code = 7;
+    else GetExitCodeProcess(info.hProcess, &code);
     CloseHandle(info.hProcess);
     return describeHelperExitCode(static_cast<int>(code));
 }
@@ -346,7 +347,10 @@ void CameraOutput::runInBackground(std::function<juce::String()> work, std::func
 
 void CameraOutput::setEnabled(bool enabled, std::function<void(const juce::String&)> done)
 {
-    if (busy_) return;
+    if (busy_) {
+        if (done) done("EZM Camera is still being set up; try again in a moment.");
+        return;
+    }
     const auto state = VirtualCamera::installation();
     if (enabled && state == VirtualCamera::Installation::Unsupported) {
         if (done) done("Virtual cameras need Windows 11.");
@@ -375,7 +379,10 @@ void CameraOutput::setEnabled(bool enabled, std::function<void(const juce::Strin
 
 void CameraOutput::reinstall(std::function<void(const juce::String&)> done)
 {
-    if (busy_) return;
+    if (busy_) {
+        if (done) done("EZM Camera is still being set up; try again in a moment.");
+        return;
+    }
     runInBackground(
         [] {
             if (auto error = VirtualCamera::runElevated(VirtualCamera::kRegisterFlag); error.isNotEmpty()) return error;
@@ -386,7 +393,10 @@ void CameraOutput::reinstall(std::function<void(const juce::String&)> done)
 
 void CameraOutput::uninstall(std::function<void(const juce::String&)> done)
 {
-    if (busy_) return;
+    if (busy_) {
+        if (done) done("EZM Camera is still being set up; try again in a moment.");
+        return;
+    }
     enabled_ = false;
     settings_.setValue(kEnabledKey, false);
     settings_.saveIfNeeded();

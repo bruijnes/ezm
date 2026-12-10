@@ -60,6 +60,8 @@ public:
         if (ppv == nullptr) return E_POINTER;
         *ppv = nullptr;
         std::lock_guard lock(lock_);
+        // The Frame Server may shut the source down itself and activate again.
+        if (source_ && source_->isShutDown()) source_.Reset();
         if (!source_) {
             const HRESULT hr = MediaSource::create(attrs_.Get(), &source_);
             trace(L"Activator: activate (process %lu): 0x%08X", GetCurrentProcessId(), hr);

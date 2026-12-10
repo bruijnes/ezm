@@ -48,6 +48,12 @@ HRESULT MediaSource::initialize(IMFAttributes* attributes)
     return hr;
 }
 
+bool MediaSource::isShutDown()
+{
+    std::lock_guard lock(lock_);
+    return !queue_;
+}
+
 STDMETHODIMP MediaSource::QueryInterface(REFIID riid, void** ppv)
 {
     if (ppv == nullptr) return E_POINTER;

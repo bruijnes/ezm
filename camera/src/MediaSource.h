@@ -19,6 +19,7 @@ class MediaSource final : public AttributesImpl<IMFAttributes>,
 public:
     // attributes: the activator's, copied into the source's own (may be null).
     static HRESULT create(IMFAttributes* attributes, MediaSource** out);
+    bool isShutDown();
 
     // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override;
