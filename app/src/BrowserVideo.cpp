@@ -19,6 +19,7 @@ constexpr int kHandshakeTimeoutMs = 3000;
 constexpr int kHelloTimeoutMs = 5000;
 constexpr std::size_t kMaxRequestHead = 8192;
 constexpr int kRefusalPauseMs = 500; // after a wrong pairing code: no rapid guessing
+constexpr juce::uint32 kIdleTimeoutMs = 60000; // the extension pings every 20 s
 
 class LambdaThread final : public juce::Thread
 {
@@ -93,7 +94,14 @@ struct BrowserVideoServer::Impl
         std::unique_ptr<juce::StreamingSocket> socket;
         ws::FrameParser parser{ bv::kMaxFrameBytes };
         int stateSent = -1;
+        juce::uint32 lastHeard = nowMs();
     };
+
+    juce::uint32 refusedAt = 0; // network thread only
+    bool recentlyRefused = false;
+
+    // Runs while a new connection is being set up, so the paired one keeps flowing.
+    using Idle = std::function<void()>;
 
     void setStatus(const std::function<void(Status&)>& change)
     {
@@ -112,17 +120,18 @@ struct BrowserVideoServer::Impl
     }
 
     // Reads into `buffer` once data is there, up to timeoutMs; false when the peer went
-    // away (or the thread is asked to stop).
+    // away (or the thread is asked to stop). idle, if any, runs between short waits.
     static bool readSome(juce::StreamingSocket& socket, juce::Thread& thread, int timeoutMs, std::vector<std::uint8_t>& buffer,
-                         bool& timedOut)
+                         bool& timedOut, const Idle& idle = nullptr)
     {
         timedOut = false;
         const auto deadline = nowMs() + static_cast<juce::uint32>(timeoutMs);
         for (;;) {
             if (thread.threadShouldExit()) return false;
             const auto now = nowMs();
-            const int slice = now >= deadline ? 0 : static_cast<int>(std::min<juce::uint32>(deadline - now, 100));
+            const int slice = now >= deadline ? 0 : static_cast<int>(std::min<juce::uint32>(deadline - now, idle ? 5 : 100));
             const int ready = socket.waitUntilReady(true, slice);
+            if (idle) idle();
             if (ready < 0) return false;
             if (ready == 0) {
                 if (nowMs() >= deadline) {
@@ -141,7 +150,7 @@ struct BrowserVideoServer::Impl
 
     // The opening handshake and the hello with the pairing code. Returns the client when
     // both are right; otherwise answers (HTTP error or a close frame) and returns null.
-    std::unique_ptr<Client> open(std::unique_ptr<juce::StreamingSocket> socket, juce::Thread& thread, int listenPort)
+    std::unique_ptr<Client> open(std::unique_ptr<juce::StreamingSocket> socket, juce::Thread& thread, int listenPort, const Idle& idle)
     {
         std::vector<std::uint8_t> buffer;
         std::size_t headEnd = 0;
@@ -149,7 +158,7 @@ struct BrowserVideoServer::Impl
         while (headEnd == 0) {
             const int left = kHandshakeTimeoutMs - static_cast<int>(nowMs() - started);
             bool timedOut = false;
-            if (left <= 0 || !readSome(*socket, thread, left, buffer, timedOut) || timedOut) return nullptr;
+            if (left <= 0 || !readSome(*socket, thread, left, buffer, timedOut, idle) || timedOut) return nullptr;
             headEnd = ws::findHeadEnd(std::string_view(reinterpret_cast<const char*>(buffer.data()), buffer.size()));
             if (headEnd == 0 && buffer.size() > kMaxRequestHead) {
                 sendAll(*socket, ws::handshakeResponse({ 400, {}, {} }));
@@ -193,7 +202,8 @@ struct BrowserVideoServer::Impl
                 if (!given || !bv::pairingCodeMatches(expected, *given)) {
                     sendAll(*client->socket, ws::encodeClose(bv::kCloseBadCode, "wrong pairing code"));
                     refused(given ? "wrong pairing code" : "no pairing code");
-                    pause(thread, kRefusalPauseMs);
+                    refusedAt = nowMs();
+                    recentlyRefused = true;
                     return nullptr;
                 }
                 if (!sendAll(*client->socket, ws::encodeText("EZM-WELCOME 1"))) return nullptr;
@@ -202,7 +212,7 @@ struct BrowserVideoServer::Impl
             std::vector<std::uint8_t> more;
             bool timedOut = false;
             const int left = kHelloTimeoutMs - static_cast<int>(nowMs() - helloStarted);
-            if (left <= 0 || !readSome(*client->socket, thread, left, more, timedOut) || timedOut) {
+            if (left <= 0 || !readSome(*client->socket, thread, left, more, timedOut, idle) || timedOut) {
                 refused("no pairing code");
                 return nullptr;
             }
@@ -226,7 +236,7 @@ struct BrowserVideoServer::Impl
     }
 
     // Handles what the client sent; false when the connection is over.
-    bool service(Client& client, juce::Thread& thread)
+    bool service(Client& client, juce::Thread& thread, int waitMs)
     {
         if (const int version = stateVersion.load(); version != client.stateSent) {
             client.stateSent = version;
@@ -234,8 +244,9 @@ struct BrowserVideoServer::Impl
         }
         std::vector<std::uint8_t> bytes;
         bool timedOut = false;
-        if (!readSome(*client.socket, thread, 20, bytes, timedOut)) return false;
-        if (timedOut) return true;
+        if (!readSome(*client.socket, thread, waitMs, bytes, timedOut)) return false;
+        if (timedOut) return nowMs() - client.lastHeard < kIdleTimeoutMs; // a half-open connection
+        client.lastHeard = nowMs();
         client.parser.feed(bytes.data(), bytes.size());
         for (;;) {
             ws::FrameParser::Message message;
@@ -282,10 +293,15 @@ struct BrowserVideoServer::Impl
             client.reset();
             setStatus([](Status& s) { s.connected = false; });
         };
+        const Idle serviceCurrent = [&] {
+            if (client && !service(*client, thread, 0)) drop(0, nullptr);
+        };
         while (!thread.threadShouldExit()) {
             if (listener.waitUntilReady(true, client ? 0 : 100) == 1) {
                 if (std::unique_ptr<juce::StreamingSocket> socket(listener.waitForNextConnection()); socket != nullptr) {
-                    if (auto fresh = open(std::move(socket), thread, listenPort)) {
+                    if (recentlyRefused && nowMs() - refusedAt < static_cast<juce::uint32>(kRefusalPauseMs))
+                        continue; // just after a wrong code: no rapid guessing (closes it)
+                    if (auto fresh = open(std::move(socket), thread, listenPort, serviceCurrent)) {
                         // One browser at a time: the newest paired one wins (the old one
                         // is often a connection the browser has given up on).
                         drop(bv::kCloseReplaced, "another browser connected");
@@ -297,7 +313,7 @@ struct BrowserVideoServer::Impl
                     }
                 }
             }
-            if (client && !service(*client, thread)) drop(0, nullptr);
+            if (client && !service(*client, thread, 20)) drop(0, nullptr);
         }
         drop(1001, "EZM is closing");
         setStatus([](Status& s) { s.listening = false; });
@@ -316,18 +332,21 @@ struct BrowserVideoServer::Impl
                 hasPending = false;
             }
             juce::MemoryInputStream stream(bytes.data(), bytes.size(), false);
-            const auto image = jpeg.decodeImage(stream);
+            // As a software image: the native one is Direct2D-backed on Windows, which is
+            // not for this thread.
+            const auto image = juce::SoftwareImageType().convert(jpeg.decodeImage(stream));
             if (!image.isValid()) continue;
             auto frame = VirtualCamera::renderFrame(image, static_cast<VirtualCamera::Fit>(fit.load()),
                                                     static_cast<int>(ezm::camera::kWidth), static_cast<int>(ezm::camera::kHeight),
                                                     mirror.load());
             {
                 const std::lock_guard lock(mutex);
+                // The time first, so that a reader that sees the new serial sees it too.
+                lastFrameAt = nowMs();
+                anyFrame = true;
                 latest = std::move(frame);
                 ++latestSerial;
             }
-            lastFrameAt = nowMs();
-            anyFrame = true;
         }
     }
 };
@@ -359,6 +378,8 @@ void BrowserVideoServer::stop()
     impl_->status = {};
     impl_->arrivals.clear();
     impl_->latest = {};
+    impl_->pending.clear();
+    impl_->hasPending = false;
     impl_->anyFrame = false;
 }
 

@@ -38,6 +38,8 @@
   let lastHash = '';
   let frozenSince = 0;
   let note = '';
+  let announced = false;    // the "sending" notice was shown for this start
+  let keepalive = null;
   let canvas = null, ctx = null, sample = null, sampleCtx = null;
 
   // ---- the videos on this page ----
@@ -123,10 +125,13 @@
       } else if (msg.type === 'status') {
         const wasReady = linkReady;
         linkReady = !!msg.linkReady;
-        if (msg.state === 'error' || (msg.state === 'waiting' && wasReady !== linkReady)) toast(msg.message, msg.state === 'error');
-        else if (msg.state === 'sending' && !wasReady) toast(msg.message);
+        if (msg.state === 'error') toast(msg.message, true);
+        else if (msg.state === 'sending' && !wasReady && !announced) {
+          announced = true;
+          toast(msg.message);
+        }
       } else if (msg.type === 'stop') {
-        finish(msg.message, true);
+        finish(msg.message, true, msg.error);
       }
     });
     port.onDisconnect.addListener(() => {
@@ -154,7 +159,9 @@
     lostSince = blackSince = frozenSince = 0;
     lastHash = '';
     note = '';
+    announced = false;
     connectPort();
+    keepalive = setInterval(() => { if (port) port.postMessage({ type: 'ping' }); }, 20000);
     document.addEventListener('visibilitychange', schedule);
     window.addEventListener('pagehide', onPageHide);
     watchdog = setInterval(check, 500);
@@ -169,6 +176,7 @@
     running = false;
     generation++;
     clearInterval(watchdog);
+    clearInterval(keepalive);
     document.removeEventListener('visibilitychange', schedule);
     window.removeEventListener('pagehide', onPageHide);
     if (port) {

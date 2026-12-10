@@ -19,6 +19,8 @@ const MAX_BUFFERED = 2 * 1024 * 1024; // drop frames rather than queue behind a 
 
 let sender = null;      // { port, tabId, frameId, title }
 let socket = null;
+let connecting = 0;     // connect() generation: a newer call makes an older one give up
+let sendChain = Promise.resolve(); // frames go out in order
 let welcomed = false;
 let retryTimer = null;
 let ezmState = null;    // { source, camera } from EZM
@@ -85,9 +87,12 @@ function closeSocket() {
 }
 
 async function connect() {
+  const generation = ++connecting;
   closeSocket();
   if (!sender) return;
   const { pairingCode, port } = await settings();
+  if (generation !== connecting || !sender) return; // superseded or stopped meanwhile
+  closeSocket();
   if (!pairingCode) {
     stopSending('Enter the pairing code from EZM first: click the EZM Camera button in the toolbar.', 'error');
     return;
@@ -146,15 +151,16 @@ function forwardFrame(dataUrl) {
   if (!isReady() || socket.bufferedAmount > MAX_BUFFERED) return Promise.resolve(false);
   const s = socket;
   // A data: URL turns into bytes natively (faster than atob in a loop).
-  return fetch(dataUrl)
-    .then((r) => r.arrayBuffer())
-    .then((bytes) => {
-      if (s !== socket || s.readyState !== WebSocket.OPEN) return false;
-      s.send(bytes);
-      sentTimes.push(Date.now());
-      return true;
-    })
-    .catch(() => false);
+  const bytes = fetch(dataUrl).then((r) => r.arrayBuffer());
+  // Sent in the order they came, whichever conversion finishes first.
+  const sent = sendChain.then(() => bytes).then((data) => {
+    if (s !== socket || s.readyState !== WebSocket.OPEN) return false;
+    s.send(data);
+    sentTimes.push(Date.now());
+    return true;
+  }).catch(() => false);
+  sendChain = sent;
+  return sent;
 }
 
 // ---- the sending tab ----
@@ -164,7 +170,7 @@ function stopSending(message, state = 'idle') {
   sender = null;
   closeSocket();
   if (old) {
-    try { old.port.postMessage({ type: 'stop', message }); } catch (e) { /* gone */ }
+    try { old.port.postMessage({ type: 'stop', message, error: state === 'error' }); } catch (e) { /* gone */ }
     try { old.port.disconnect(); } catch (e) { /* gone */ }
   }
   setStatus(state, message || '');
@@ -182,6 +188,10 @@ chrome.runtime.onConnect.addListener((port) => {
         try { port.postMessage({ type: 'ack', sent }); } catch (e) { /* gone */ }
         if (Date.now() - lastStatusWrite > 1000 && isReady()) setStatus('sending', sendingMessage());
       });
+    } else if (msg.type === 'ping') {
+      // Keeps this worker and the connection alive while the video is paused (EZM drops
+      // a connection that has been silent for a minute).
+      if (isReady()) socket.send('EZM-PING');
     } else if (msg.type === 'hello') {
       sender.title = msg.title || sender.title;
     } else if (msg.type === 'note') {
@@ -228,10 +238,17 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     chrome.action.openPopup().catch(() => {});
     return;
   }
+  const request = { srcUrl: info.mediaType === 'video' ? info.srcUrl : '' };
   try {
-    await startInTab(tab.id, info.frameId || 0, { srcUrl: info.mediaType === 'video' ? info.srcUrl : '' });
+    await startInTab(tab.id, info.frameId || 0, request);
   } catch (e) {
-    setStatus('error', 'This page cannot be used (' + e.message + ').');
+    // A frame from another site (an embedded player) is out of reach: try the page itself.
+    try {
+      if (!info.frameId) throw e;
+      await startInTab(tab.id, 0, request);
+    } catch (e2) {
+      setStatus('error', 'This page cannot be used (' + e2.message + ').');
+    }
   }
 });
 

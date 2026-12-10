@@ -38,7 +38,8 @@ constexpr const char* kSourceKey = "cameraSource"; // "image" or "browser"
 constexpr const char* kPairingCodeKey = "browserVideoCode";
 constexpr const char* kBrowserPortKey = "browserVideoPort";
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
-constexpr juce::uint32 kBrowserFrameTimeoutMs = 1000;
+// A bit over a second: a hidden, muted tab may get its timers only once a second.
+constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
 
 juce::String freshPairingCode()
 {
@@ -596,8 +597,9 @@ void CameraOutput::timerCallback()
     if (!section_ && !openSection()) return;
     if (sourceKind_ == VirtualCamera::Source::Browser) {
         juce::Image frame;
+        const bool taken = browser_->takeFrame(frame, browserSerial_);
         const bool fresh = browser_->msSinceLastFrame() <= kBrowserFrameTimeoutMs;
-        if (browser_->takeFrame(frame, browserSerial_) && fresh) {
+        if (taken && fresh) {
             browserFrame_ = frame;
             showingBrowser_ = true;
             dirty_ = true;
