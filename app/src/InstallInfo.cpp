@@ -2,7 +2,31 @@
 // Copyright (C) 2026 Deep Media
 #include "InstallInfo.h"
 
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <knownfolders.h>
+#include <shlobj.h>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+#endif
+
 namespace InstallInfo {
+
+#if JUCE_WINDOWS
+juce::File commonProgramFiles()
+{
+    // The known folder, not the environment (which the process's parent controls).
+    PWSTR path = nullptr;
+    juce::File result("C:\\Program Files\\Common Files");
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFilesCommonX64, 0, nullptr, &path)) && path != nullptr)
+        result = juce::File(juce::String(path));
+    CoTaskMemFree(path);
+    return result;
+}
+#endif
 
 juce::String registryValue(const juce::String& name)
 {
@@ -33,10 +57,7 @@ juce::File vst3Directory()
     const auto dir = registryValue("VST3Dir").trim();
     if (dir.isNotEmpty() && juce::File::isAbsolutePath(dir)) return juce::File(dir);
 #if JUCE_WINDOWS
-    const auto common = juce::SystemStats::getEnvironmentVariable("CommonProgramW6432", {}).isNotEmpty()
-                            ? juce::SystemStats::getEnvironmentVariable("CommonProgramW6432", {})
-                            : juce::SystemStats::getEnvironmentVariable("CommonProgramFiles", "C:\\Program Files\\Common Files");
-    return juce::File(common).getChildFile("VST3");
+    return commonProgramFiles().getChildFile("VST3");
 #else
     return juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".vst3");
 #endif

@@ -122,8 +122,7 @@ juce::Array<juce::File> standardPluginFolders()
     add(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory());
     add(InstallInfo::vst3Directory()); // the registered VST3Dir, else %CommonProgramFiles%\VST3
 #if JUCE_WINDOWS
-    add(juce::File(juce::SystemStats::getEnvironmentVariable("CommonProgramW6432", "C:\\Program Files\\Common Files"))
-            .getChildFile("VST3"));
+    add(InstallInfo::commonProgramFiles().getChildFile("VST3"));
     add(juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("Programs\\Common\\VST3"));
 #endif
     return folders;

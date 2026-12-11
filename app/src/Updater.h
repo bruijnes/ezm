@@ -96,9 +96,11 @@ juce::String launchReload();
 bool claimUpdateAtStart(const Layout& layout);
 bool claimUpdateAtStart(const juce::File& installDir); // portable layout
 
-// At a normal start: when claimUpdateAtStart allows it, starts the updater for this
-// process (as launchReload) and returns true: EZM must then quit without opening anything,
-// the updater swaps the files in and starts EZM again. False: start normally.
+// At a normal start of a portable copy: when claimUpdateAtStart allows it, starts the
+// updater for this process (as launchReload) and returns true: EZM must then quit without
+// opening anything, the updater swaps the files in and starts EZM again. False: start
+// normally. An installed copy always starts normally: it installs a staged build only
+// when the person clicks Reload (the Reload button lights up).
 bool handOverPendingUpdateAtStart();
 
 // The updater (EZM started with kApplyFlag): waits for `pid` to exit, applies the

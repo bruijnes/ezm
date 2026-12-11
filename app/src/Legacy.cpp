@@ -122,9 +122,17 @@ bool isPortableEntry(const juce::File& f)
 {
     const auto name = f.getFileName();
     if (name.endsWithIgnoreCase(".reload-old")) return true;
-    if (f.isDirectory())
-        return name == "browser-extension" || name.equalsIgnoreCase("update")
-            || (name.startsWithIgnoreCase("EZM ") && name.endsWithIgnoreCase(".vst3"));
+    if (f.isDirectory()) {
+        if (name.startsWithIgnoreCase("EZM ") && name.endsWithIgnoreCase(".vst3")) return true;
+        if (name == "browser-extension") // EZM's, by its manifest
+            return f.getChildFile("manifest.json").loadFileAsString().contains("EZM");
+        if (name.equalsIgnoreCase("update")) { // a staging folder: only with EZM's entries in it
+            for (const auto& child : f.findChildFiles(juce::File::findFilesAndDirectories, false, "*"))
+                if (child.getFileName().equalsIgnoreCase("update") || !isPortableEntry(child)) return false;
+            return true;
+        }
+        return false;
+    }
     static const juce::StringArray files{ "EZM.exe",          "EZM.previous.exe",        "EZM.failed.exe",
                                           "EZM.pdb",          "EZMCamera.dll",           "EZMCamera.pdb",
                                           "update-log.txt",   "update-start-attempt.txt", "ezm-camera-probe.exe",
@@ -177,7 +185,31 @@ juce::Array<juce::File> foldersMentionedIn(const juce::String& text)
     return folders;
 }
 
-juce::Array<juce::File> portableCandidates(const juce::Array<juce::File>& settingsFiles, const juce::File& usersDir,
+bool isBuildOutput(const juce::File& dir)
+{
+    if (dir.getFullPathName().containsIgnoreCase("_artefacts")) return true; // JUCE/CMake output
+    auto d = dir;
+    for (int level = 0; level < 8 && d.getParentDirectory() != d; ++level, d = d.getParentDirectory())
+        if (d.getChildFile("CMakeCache.txt").existsAsFile()) return true;
+    return false;
+}
+
+bool passesThroughLink(const juce::File& dir)
+{
+#if JUCE_WINDOWS
+    for (auto d = dir; d.getParentDirectory() != d; d = d.getParentDirectory()) {
+        const DWORD attributes = GetFileAttributesW(d.getFullPathName().toWideCharPointer());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return true;
+    }
+    return false;
+#else
+    for (auto d = dir; d.getParentDirectory() != d; d = d.getParentDirectory())
+        if (d.isSymbolicLink()) return true;
+    return false;
+#endif
+}
+
+juce::Array<juce::File> portableCandidates(const juce::Array<juce::File>& settingsFiles, const juce::File& profileDir,
                                            const juce::Array<juce::File>& exclude)
 {
     juce::Array<juce::File> candidates;
@@ -188,15 +220,15 @@ juce::Array<juce::File> portableCandidates(const juce::Array<juce::File>& settin
             if (line.trim().isNotEmpty() && juce::File::isAbsolutePath(line.trim())) addUnique(candidates, juce::File(line.trim()));
         for (const auto& dir : foldersMentionedIn(settingsFile.loadFileAsString())) addUnique(candidates, dir);
     }
-    if (usersDir.isDirectory())
-        for (const auto& profile : usersDir.findChildFiles(juce::File::findDirectories, false, "*"))
-            for (const auto* name : { "EZM-test", "EZM" }) addUnique(candidates, profile.getChildFile(name));
+    if (profileDir.isDirectory())
+        for (const auto* name : { "EZM-test", "EZM" }) addUnique(candidates, profileDir.getChildFile(name));
 
     juce::Array<juce::File> result;
     for (const auto& dir : candidates) {
         bool excluded = false;
         for (const auto& e : exclude) excluded = excluded || sameFolder(dir, e);
-        if (!excluded && looksLikePortableEzm(dir)) result.add(dir);
+        // Not a build tree (a developer's output folder), not through a link or junction.
+        if (!excluded && looksLikePortableEzm(dir) && !isBuildOutput(dir) && !passesThroughLink(dir)) result.add(dir);
     }
     return result;
 }
@@ -273,12 +305,12 @@ int runRemoveLegacy(const std::function<juce::StringArray()>& removeOldCamera)
     // Old portable copies.
     juce::Array<juce::File> exclude{ self };
     if (const auto registered = InstallInfo::registeredInstallDir(); registered != juce::File()) exclude.add(registered);
-    const auto usersDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getParentDirectory();
+    const auto profileDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
     // The settings of the account the installer runs as; before EZM's first start after
     // the install they are still in the old folder.
     const auto settingsFile = settingsOptions().getDefaultFile();
     const juce::Array<juce::File> settingsFiles{ settingsFile, oldUserSettingsFolder().getChildFile(settingsFile.getFileName()) };
-    const auto candidates = portableCandidates(settingsFiles, usersDir, exclude);
+    const auto candidates = portableCandidates(settingsFiles, profileDir, exclude);
     if (candidates.isEmpty()) print("No old portable EZM folder found.");
     for (const auto& dir : candidates) {
         const auto r = cleanPortableFolder(dir);

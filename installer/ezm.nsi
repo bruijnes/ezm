@@ -17,7 +17,7 @@
 ;   %CommonProgramFiles%\VST3              EZM Voice Strip.vst3, EZM Arena Voice.vst3
 ;   HKLM\SOFTWARE\Deep Media\EZM           InstallDir, Version, Build, VST3Dir, InstalledComponents
 ;   ...\Uninstall\EZM                      Apps & Features entry
-; Command line (silent installs): /S, /D=<dir> (last), /CAMERA=0|1, /DRIVER=0|1, /DESKTOP=0|1.
+; Command line (silent installs): /S, /CAMERA=0|1, /DRIVER=0|1, /DESKTOP=0|1, /LEGACY=0|1.
 ; Uninstaller: /S, /REMOVESETTINGS=1 (also remove the settings of the user running it).
 
 Unicode true
@@ -76,6 +76,7 @@ Var VST3Dir
 Var Components     ; "camera;driver;desktop" as installed
 Var TestSigning    ; 1 when Windows runs in test mode
 Var RemoveSettings ; uninstaller: 1 to remove the user's settings
+Var DriverRemoved  ; uninstaller: 1 when the driver was removed
 
 ;--------------------------------------------------------------------------------------------
 ; Interface
@@ -105,7 +106,6 @@ Var RemoveSettings ; uninstaller: 1 to remove the user's settings
 !ifdef HAVE_DRIVER
 Page custom DriverPageShow
 !endif
-!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "$(RunEzm)"
@@ -120,7 +120,7 @@ Page custom DriverPageShow
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Dutch"
 
-!include "${__FILEDIR__}\strings.nsh"
+!include "strings.nsh" ; makensis works in the script's folder
 
 ;--------------------------------------------------------------------------------------------
 ; Shared helpers
@@ -189,13 +189,15 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; The same for a bundle folder (a plugin DLL a host still has loaded).
-!macro RemoveFolderOrPark path
-  RMDir /r "${path}"
-  ${If} ${FileExists} "${path}\*.*"
+; The same for a VST3 bundle (folder `dir`\`name`): its DLL, which a plugin host may still
+; have loaded, is parked first (a loaded DLL can be renamed, its folder cannot).
+!macro RemoveBundleOrPark dir name
+  !insertmacro RemoveOrPark "${dir}\${name}\Contents\x86_64-win\${name}"
+  RMDir /r "${dir}\${name}"
+  ${If} ${FileExists} "${dir}\${name}\*.*"
     System::Call "kernel32::GetTickCount()i.r9"
-    Rename "${path}" "${path}.$9.old"
-    RMDir /r /REBOOTOK "${path}.$9.old"
+    Rename "${dir}\${name}" "${dir}\${name}.$9.old"
+    RMDir /r /REBOOTOK "${dir}\${name}.$9.old"
   ${EndIf}
 !macroend
 
@@ -246,8 +248,8 @@ Section "EZM" SecApp
   ; Plugins in the standard VST3 folder.
   StrCpy $VST3Dir "$COMMONFILES64\VST3"
   CreateDirectory "$VST3Dir"
-  !insertmacro RemoveFolderOrPark "$VST3Dir\${BUNDLE1}"
-  !insertmacro RemoveFolderOrPark "$VST3Dir\${BUNDLE2}"
+  !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE1}"
+  !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE2}"
   SetOutPath "$VST3Dir"
   File /r "${STAGE}\vst3\${BUNDLE1}"
   File /r "${STAGE}\vst3\${BUNDLE2}"
@@ -262,6 +264,9 @@ Section "EZM" SecApp
   CreateShortCut "$SMPROGRAMS\EZM.lnk" "$INSTDIR\EZM.exe" "" "$INSTDIR\EZM.exe" 0 "" "" "EZM - Easy Mixer"
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
 
+SectionEnd
+
+Section "$(SecLegacyName)" SecLegacy
   ; Leftovers of versions before this installer (app/src/Legacy.h): old portable copies
   ; (only EZM's own files), C:\EZM-driver (only the old driver package), the old camera
   ; folder %ProgramFiles%\EZM and HKLM\SOFTWARE\EZM. Settings and sessions stay.
@@ -270,7 +275,7 @@ Section "EZM" SecApp
   Pop $R0
 SectionEnd
 
-Section "$(SecDesktopName)" SecDesktop
+Section /o "$(SecDesktopName)" SecDesktop
   SetShellVarContext all
   CreateShortCut "$DESKTOP\EZM.lnk" "$INSTDIR\EZM.exe" "" "$INSTDIR\EZM.exe" 0 "" "" "EZM - Easy Mixer"
 SectionEnd
@@ -377,6 +382,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "$(SecAppDesc)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "$(SecDesktopDesc)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "$(SecCameraDesc)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecLegacy} "$(SecLegacyDesc)"
 !ifdef HAVE_DRIVER
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver} "$(SecDriverDesc)"
 !endif
@@ -415,10 +421,12 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
-  ; An upgrade goes where the installed EZM is, with the components chosen then.
+  ; Always the fixed folder in Program Files (no directory page, /D is ignored): only
+  ; administrators can change files there, which EZM's elevated steps rely on.
+  StrCpy $INSTDIR "$PROGRAMFILES64\Deep Media\EZM"
+  ; An upgrade keeps the components chosen then.
   ReadRegStr $R0 HKLM "${REGKEY}" "InstallDir"
   ${If} $R0 != ""
-    StrCpy $INSTDIR $R0
     ReadRegStr $R1 HKLM "${REGKEY}" "InstalledComponents"
     StrCpy $R1 ";$R1;"
     Push $R1
@@ -467,6 +475,12 @@ Function .onInit
     ${Else}
       !insertmacro SelectSection ${SecDesktop}
     ${EndIf}
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/LEGACY=" $R1
+  ${IfNot} ${Errors}
+  ${AndIf} $R1 == 0
+    !insertmacro UnselectSection ${SecLegacy}
   ${EndIf}
 !ifdef HAVE_DRIVER
   ClearErrors
@@ -532,8 +546,8 @@ Section "-un.EZM" UnSecApp
   Delete "$SMPROGRAMS\EZM.lnk"
   Delete "$DESKTOP\EZM.lnk"
 
-  !insertmacro RemoveFolderOrPark "$VST3Dir\${BUNDLE1}"
-  !insertmacro RemoveFolderOrPark "$VST3Dir\${BUNDLE2}"
+  !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE1}"
+  !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE2}"
   RMDir "$VST3Dir"
 
   !insertmacro RemoveOrPark "$INSTDIR\EZM.exe"
@@ -545,27 +559,36 @@ Section "-un.EZM" UnSecApp
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\NOTICE.md"
   RMDir /r "$INSTDIR\browser-extension"
+  ; Leftovers of Reload (entries set aside) and of files parked while in use.
+  RMDir /r "$INSTDIR\browser-extension.reload-old"
+  Delete "$INSTDIR\*.reload-old"
+  Delete /REBOOTOK "$INSTDIR\*.old"
   RMDir /r /REBOOTOK "$INSTDIR\Camera" ; normally gone already (the unregistration), or in use
   Delete "$INSTDIR\${UNINSTALLER}"
 
   DeleteRegKey HKLM "${UNINSTKEY}"
 SectionEnd
 
-Section "$(UnSecDriverName)" UnSecDriver
+Section "un.$(UnSecDriverName)" UnSecDriver
   ${If} ${FileExists} "$INSTDIR\driver\ezm-driver-install.exe"
     DetailPrint "$(DriverRemoveDetail)"
     nsExec::ExecToLog '"$INSTDIR\driver\ezm-driver-install.exe" remove'
     Pop $R0
     ${If} $R0 == 3010
       SetRebootFlag true
+    ${ElseIf} $R0 != 0
+      ; Keep the tool, package and certificate for another try.
+      DetailPrint "$(DriverRemoveFailed) ($R0)"
+      Return
     ${EndIf}
+    StrCpy $DriverRemoved 1
     ; The test certificate this installer added.
     nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (,[IO.File]::ReadAllBytes('$INSTDIR\driver\package.cer')); foreach ($$s in 'Root','TrustedPublisher') { $$st = New-Object System.Security.Cryptography.X509Certificates.X509Store($$s, 'LocalMachine'); $$st.Open('ReadWrite'); $$st.Remove($$c); $$st.Close() }"`
     Pop $R0
   ${EndIf}
 SectionEnd
 
-Section /o "$(UnSecSettingsName)" UnSecSettings
+Section /o "un.$(UnSecSettingsName)" UnSecSettings
   StrCpy $RemoveSettings 1
 SectionEnd
 
@@ -573,7 +596,7 @@ Section "-un.Finish"
   SetRegView 64
   ; A driver that stays keeps its files (the next installer or a manual removal needs them).
   ${IfNot} ${FileExists} "$INSTDIR\driver\EZMVirtualAudio.sys"
-  ${OrIf} ${SectionIsSelected} ${UnSecDriver}
+  ${OrIf} $DriverRemoved == 1
     RMDir /r "$INSTDIR\driver"
   ${EndIf}
   RMDir "$INSTDIR"

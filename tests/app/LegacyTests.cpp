@@ -32,7 +32,7 @@ TEST_CASE("legacy: a portable EZM folder loses only EZM's own entries")
     write(ezm.getChildFile("EZMCamera.dll"), "dll");
     write(ezm.getChildFile("update-log.txt"), "log");
     write(ezm.getChildFile("EZM Voice Strip.vst3/Contents/x86_64-win/EZM Voice Strip.vst3"), "dll");
-    write(ezm.getChildFile("browser-extension/manifest.json"), "{}");
+    write(ezm.getChildFile("browser-extension/manifest.json"), "{\"name\": \"EZM Camera\"}");
     write(ezm.getChildFile("update/EZM.exe"), "staged");
     write(ezm.getChildFile("tunnel-fix.ps1"), "someone else's script");
     CHECK(Legacy::looksLikePortableEzm(ezm));
@@ -67,12 +67,11 @@ TEST_CASE("legacy: folders that are not a portable EZM are left alone")
     write(noExe.getChildFile("EZMCamera.dll"), "x");
     CHECK(!Legacy::looksLikePortableEzm(noExe));
 }
-
-TEST_CASE("legacy: candidates come from the settings and the user profiles")
+TEST_CASE("legacy: candidates come from the settings and the profile, not from build trees")
 {
     Scratch s;
-    const auto users = s.dir.getChildFile("Users");
-    const auto portable = users.getChildFile("someone/EZM-test");
+    const auto profile = s.dir.getChildFile("Users/someone");
+    const auto portable = profile.getChildFile("EZM-test");
     write(portable.getChildFile("EZM.exe"), "exe");
     write(portable.getChildFile("EZMCamera.dll"), "dll");
     const auto installed = s.dir.getChildFile("Program Files/Deep Media/EZM");
@@ -81,16 +80,22 @@ TEST_CASE("legacy: candidates come from the settings and the user profiles")
     const auto recorded = s.dir.getChildFile("Elsewhere/ezm build");
     write(recorded.getChildFile("EZM.exe"), "exe");
     write(recorded.getChildFile("update-log.txt"), "log");
+    const auto buildTree = s.dir.getChildFile("src/build/app/EZM_artefacts/Release"); // a developer's build output
+    write(buildTree.getChildFile("EZM.exe"), "exe");
+    write(buildTree.getChildFile("EZMCamera.dll"), "dll");
+    write(s.dir.getChildFile("src/build/CMakeCache.txt"), "cache");
 
     const auto settingsFile = s.dir.getChildFile("EZM.settings");
     {
         juce::PropertiesFile settings(settingsFile, Legacy::settingsOptions());
-        settings.setValue(Legacy::kExeFoldersKey, recorded.getFullPathName() + "\n" + installed.getFullPathName());
+        settings.setValue(Legacy::kExeFoldersKey, recorded.getFullPathName() + "\n" + installed.getFullPathName() + "\n"
+                                                      + buildTree.getFullPathName());
         settings.saveIfNeeded();
     }
-    const auto found = Legacy::portableCandidates({ settingsFile, s.dir.getChildFile("missing.settings") }, users,
+    const auto found = Legacy::portableCandidates({ settingsFile, s.dir.getChildFile("missing.settings") }, profile,
                                                   { installed });
     CHECK(found.size() == 2);
+    CHECK(!found.contains(buildTree));
     CHECK(found.contains(recorded));
     CHECK(found.contains(portable));
     CHECK(!found.contains(installed));

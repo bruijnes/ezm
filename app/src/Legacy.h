@@ -10,10 +10,11 @@
 //
 // The installer runs EZM.exe kRemoveFlag (elevated) once it has installed EZM. That removes:
 //  - old portable copies (a folder with EZM.exe and EZM's own files, e.g. a copied test
-//    build): only EZM's own entries are deleted (portableEntry); the folder itself goes
-//    only when nothing else is left in it. Candidates are the folders EZM recorded in its
-//    settings (kExeFoldersKey), the folders of plugin paths saved in sessions, and
-//    "EZM-test" / "EZM" in each user profile. Never the installed EZM's own folder.
+//    build): only EZM's own entries are deleted (isPortableEntry); the folder itself goes
+//    only when nothing else is left in it. Candidates are the folders EZM recorded in the
+//    installing account's settings (kExeFoldersKey), the folders of plugin paths saved in
+//    its sessions, and "EZM-test" / "EZM" in its profile. Never the installed EZM's own
+//    folder, a build tree (CMake/JUCE output) or a path through a link or junction.
 //  - the old driver package folder <system drive>\EZM-driver, only when it holds nothing
 //    but the driver package and its install scripts (isOldDriverFolder).
 //  - the old camera installation "%ProgramFiles%\EZM\Camera" and HKLM\SOFTWARE\EZM
@@ -69,7 +70,7 @@ Cleanup cleanPortableFolder(const juce::File& dir);
 juce::Array<juce::File> foldersMentionedIn(const juce::String& text);
 
 // Folders that may hold an old portable EZM (see above), without the excluded ones.
-juce::Array<juce::File> portableCandidates(const juce::Array<juce::File>& settingsFiles, const juce::File& usersDir,
+juce::Array<juce::File> portableCandidates(const juce::Array<juce::File>& settingsFiles, const juce::File& profileDir,
                                            const juce::Array<juce::File>& exclude);
 
 // True when `dir` holds an EZMVirtualAudio.inf and nothing but the old driver package

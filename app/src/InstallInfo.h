@@ -35,6 +35,11 @@ bool isRegisteredInstall(const juce::File& exeDir);
 // The registered VST3Dir, else the standard "%CommonProgramFiles%\VST3".
 juce::File vst3Directory();
 
+#if JUCE_WINDOWS
+// "C:\Program Files\Common Files" (the 64-bit known folder).
+juce::File commonProgramFiles();
+#endif
+
 // "%LOCALAPPDATA%\Deep Media\EZM".
 juce::File userDataDirectory();
 

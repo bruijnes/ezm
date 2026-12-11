@@ -524,6 +524,9 @@ bool claimUpdateAtStart(const juce::File& installDir)
 bool handOverPendingUpdateAtStart()
 {
     const auto layout = currentLayout();
+    // An installed copy installs staged builds only when the person clicks Reload (and
+    // approves the UAC prompt then), never on its own at a start.
+    if (layout.installed) return false;
     if (!claimUpdateAtStart(layout)) return false;
     appendLog(layout.stateDir, "---- Start: staged update in " + layout.stagingDir.getFullPathName()
                                    + ", handing over to the updater before opening EZM");
@@ -639,6 +642,11 @@ int runUpdater(const juce::StringArray& args)
     int code = 0;
     if (!hasPendingUpdate(layout)) {
         log("Nothing new staged in " + layout.stagingDir.getFullPathName() + ": plain restart");
+    } else if (!InstallInfo::isRegisteredInstall(installDir)) {
+        // Only the installer's registered folder installs elevated (runInstallUpdate refuses others).
+        log("ERROR: " + installDir.getFullPathName() + " cannot be written and is not the installed EZM: "
+            + "nothing installed, plain restart");
+        code = 2;
     } else {
         log("Installing the update from " + layout.stagingDir.getFullPathName() + " (administrator prompt)");
         code = runElevatedInstall(installDir);
@@ -649,6 +657,7 @@ int runUpdater(const juce::StringArray& args)
         else
             log("Elevated installer exit code " + juce::String(code) + " (details in "
                 + installDir.getChildFile(kLogFile).getFullPathName() + ")");
+        if (code == -2) return 4; // it may still be replacing files: do not start EZM into that
         removeInstalledFromStaging(layout, log);
     }
     const bool started = startEzm(installDir, log, false);
@@ -671,9 +680,11 @@ int runInstallUpdate(const std::function<void(const juce::StringArray&)>& afterA
         + " and " + layout.vst3Dir.getFullPathName());
 
     // Leftovers of earlier swaps that were still locked then.
-    for (const auto& dir : { installDir, layout.vst3Dir })
-        for (const auto& f : dir.findChildFiles(juce::File::findFilesAndDirectories, false, juce::String("EZM*") + kAsideSuffix))
-            deleteAll(f);
+    for (const auto& f : installDir.findChildFiles(juce::File::findFilesAndDirectories, false, juce::String("*") + kAsideSuffix))
+        deleteAll(f);
+    for (const auto& f : layout.vst3Dir.findChildFiles(juce::File::findDirectories, false,
+                                                       juce::String("EZM *.vst3") + kAsideSuffix))
+        deleteAll(f);
 
     const auto result = applyStagedUpdate(layout, log, 15000);
     if (afterApply && !result.installed.isEmpty()) afterApply(result.installed);

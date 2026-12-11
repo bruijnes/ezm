@@ -97,7 +97,8 @@ int install(const std::wstring& inf)
         say(L"Driver package not found: %ls", inf.c_str());
         return 2;
     }
-    if (forEachDevice([](HDEVINFO, SP_DEVINFO_DATA&) {}) == 0) {
+    const bool created = forEachDevice([](HDEVINFO, SP_DEVINFO_DATA&) {}) == 0;
+    if (created) {
         // A root-enumerated device needs to be created (what "devcon install" does).
         GUID classGuid = {};
         wchar_t className[MAX_CLASS_NAME_LEN] = {};
@@ -129,6 +130,8 @@ int install(const std::wstring& inf)
     BOOL reboot = FALSE;
     if (!UpdateDriverForPlugAndPlayDevicesW(nullptr, kHardwareId, full, INSTALLFLAG_FORCE, &reboot)) {
         say(L"Installing the driver failed (error 0x%08lX). Is Windows in test mode (test signing)?", GetLastError());
+        if (created) // no driverless device left behind
+            forEachDevice([](HDEVINFO set, SP_DEVINFO_DATA& data) { DiUninstallDevice(nullptr, set, &data, 0, nullptr); });
         return 2;
     }
     say(L"Installed the EZM Virtual Audio driver%ls", reboot ? L" (restart Windows to finish)" : L"");

@@ -32,19 +32,33 @@ the components chosen before, closes EZM after asking (as its close button does,
 saves its session; by force after 30 s, asked again), replaces the files (a file or bundle
 still in use is renamed and deleted at the next restart) and keeps all settings.
 
-After installing, setup runs `EZM.exe --ezm-remove-legacy`, which removes leftovers of
-versions before the installer (see `app/src/Legacy.h`): old portable copies (only EZM's own
-files; the folder only when nothing else is left in it), `C:\EZM-driver` (only when it holds
-nothing but the old driver package) and the old camera installation (`%ProgramFiles%\EZM`,
-`HKLM\SOFTWARE\EZM`).
+The install folder is fixed (no directory page; `/D` is ignored): only administrators can
+change files in Program Files, which the elevated steps (camera registration, Reload's
+install step, the driver tool) rely on.
+
+The component **Remove earlier EZM versions** (on) runs `EZM.exe --ezm-remove-legacy`, which
+removes leftovers of versions before the installer (see `app/src/Legacy.h`): old portable
+copies found through the installing account's EZM settings or in its profile (`EZM-test`,
+`EZM`) — only EZM's own files, the folder only when nothing else is left in it, never a
+build tree or a path through a link —, `C:\EZM-driver` (only when it holds nothing but the
+old driver package) and the old camera installation (`%ProgramFiles%\EZM`,
+`HKLM\SOFTWARE\EZM`, moved to `HKLM\SOFTWARE\Deep Media\EZM\Camera`).
 
 The uninstaller removes the files, shortcuts, plugin bundles, camera registration,
 registry keys and the staged Reload builds; optionally the driver (ticked when installed)
 and the settings and sessions of the user running it (unticked; silent: `/REMOVESETTINGS=1`).
 Recordings stay.
 
-Silent use: `EZM-Setup-<version>.exe /S [/CAMERA=0|1] [/DRIVER=0|1] [/DESKTOP=0|1] [/D=<dir>]`,
+Silent use: `EZM-Setup-<version>.exe /S [/CAMERA=0|1] [/DRIVER=0|1] [/DESKTOP=0|1] [/LEGACY=0|1]`,
 `"Uninstall EZM.exe" /S [/REMOVESETTINGS=1]`.
+
+## Reload of an installed EZM
+
+EZM cannot write to its Program Files folder, so builds for Reload are copied to
+`%LOCALAPPDATA%\Deep Media\EZM\update` (same layout as `update\` of a portable copy:
+`EZM.exe`, `EZMCamera.dll`, `browser-extension\`, `EZM *.vst3\`). The Reload button lights up;
+clicking it asks for administrator permission and installs them (`app/src/Updater.h`).
+An installed EZM never installs a staged build on its own at start.
 
 ## Building
 
