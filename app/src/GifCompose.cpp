@@ -3,6 +3,7 @@
 #include "GifCompose.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace anim {
 
@@ -140,13 +141,13 @@ Thinned thinOut(const std::vector<int>& durationsMs, std::size_t maxFrames)
         for (std::size_t i = 0; i < durationsMs.size(); ++i) {
             const int d = std::max(1, durationsMs[i]);
             if (run > 0 && (static_cast<double>(run) >= target || d >= target)) {
-                out.durationsMs.push_back(static_cast<int>(run));
+                out.durationsMs.push_back(static_cast<int>(std::min<std::int64_t>(run, std::numeric_limits<int>::max())));
                 run = 0;
             }
             if (run == 0) out.sourceIndex.push_back(i);
             run += d;
         }
-        out.durationsMs.push_back(static_cast<int>(run));
+        out.durationsMs.push_back(static_cast<int>(std::min<std::int64_t>(run, std::numeric_limits<int>::max())));
         if (out.sourceIndex.size() <= maxFrames) return out;
     }
 }

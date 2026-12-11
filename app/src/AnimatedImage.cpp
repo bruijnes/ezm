@@ -131,6 +131,9 @@ bool loadWithCom(const juce::File& file, std::size_t maxFrames, const std::funct
                    static_cast<int>(fh) };
         m.delayMs = delayMs(readUInt(reader.p, L"/grctlext/Delay", 0));
         m.disposal = disposalFromCode(readUInt(reader.p, L"/grctlext/Disposal", 0));
+        // A frame larger than any canvas we accept (a damaged or hostile file): not decoded,
+        // so that its pixels are never allocated; it still counts with its delay and disposal.
+        if (static_cast<std::int64_t>(m.rect.w) * m.rect.h > kMaxCanvasPixels) m.rect.w = m.rect.h = 0;
     }
     // No (or a zero) logical screen size: the first frame's extent.
     if (width <= 0 || height <= 0) {
