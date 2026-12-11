@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Deep Media
+#include "LevelMeter.h"
+
+#include <EzmTheme.h>
+
+namespace {
+
+constexpr float kSegmentPitch = 4.0f; // px per segment: 3 lit, 1 gap
+constexpr float kClipLight = 4.0f;    // the clip light's length along the meter
+constexpr float kClipGap = 2.0f;
+
+juce::Colour zoneColour(meter::Zone zone)
+{
+    switch (zone) {
+    case meter::Zone::Green: return ezm::theme::meterGreen;
+    case meter::Zone::Yellow: return ezm::theme::meterYellow;
+    case meter::Zone::Orange: return ezm::theme::meterOrange;
+    case meter::Zone::Red: break;
+    }
+    return ezm::theme::meterRed;
+}
+
+} // namespace
+
+LevelMeter::LevelMeter(Orientation orientation, int channels) : orientation_(orientation), channels_(juce::jlimit(1, 2, channels))
+{
+    setOpaque(true);
+    setRepaintsOnMouseActivity(false);
+}
+
+void LevelMeter::setNumChannels(int channels)
+{
+    channels = juce::jlimit(1, 2, channels);
+    if (channels == channels_) return;
+    channels_ = channels;
+    resized();
+    repaint();
+}
+
+void LevelMeter::update(float peakLeft, float peakRight)
+{
+    updateAt(juce::Time::getMillisecondCounterHiRes() * 0.001, peakLeft, peakRight);
+}
+
+void LevelMeter::updateAt(double nowSeconds, float peakLeft, float peakRight)
+{
+    const double elapsed = lastTime_ < 0.0 ? 0.0 : nowSeconds - lastTime_;
+    lastTime_ = nowSeconds;
+    meters_[0].ballistics.update(peakLeft, elapsed);
+    if (channels_ > 1) meters_[1].ballistics.update(peakRight, elapsed);
+    refresh();
+}
+
+void LevelMeter::resetClip()
+{
+    for (auto& m : meters_) m.ballistics.clipped = false;
+    refresh();
+}
+
+bool LevelMeter::clipped() const noexcept
+{
+    for (int c = 0; c < channels_; ++c)
+        if (meters_[static_cast<std::size_t>(c)].ballistics.clipped) return true;
+    return false;
+}
+
+void LevelMeter::mouseDown(const juce::MouseEvent&) { resetClip(); }
+
+void LevelMeter::refresh()
+{
+    bool changed = false;
+    for (int c = 0; c < channels_; ++c) {
+        auto& m = meters_[static_cast<std::size_t>(c)];
+        const int lit = meter::litSegments(scale_, m.ballistics.levelDb);
+        const int peakLit = meter::litSegments(scale_, m.ballistics.peakDb);
+        const int peak = peakLit > lit ? peakLit - 1 : -1;
+        if (lit != m.lit || peak != m.peak || m.ballistics.clipped != m.clip) {
+            m.lit = lit;
+            m.peak = peak;
+            m.clip = m.ballistics.clipped;
+            changed = true;
+        }
+    }
+    if (changed) repaint();
+}
+
+void LevelMeter::resized()
+{
+    const bool vertical = orientation_ == Orientation::Vertical;
+    auto area = getLocalBounds().toFloat();
+    const float length = vertical ? area.getHeight() : area.getWidth();
+    // Small meters (the input meter under the knobs) keep their clip light too.
+    auto clipArea = vertical ? area.removeFromTop(kClipLight) : area.removeFromRight(kClipLight);
+    if (vertical) area.removeFromTop(kClipGap);
+    else area.removeFromRight(kClipGap);
+
+    const float barLength = std::max(1.0f, length - kClipLight - kClipGap);
+    scale_ = meter::layoutSegments(static_cast<int>(barLength / kSegmentPitch));
+    litColours_.clear();
+    unlitColours_.clear();
+    for (const auto& s : scale_) {
+        litColours_.push_back(zoneColour(s.zone));
+        unlitColours_.push_back(ezm::theme::unlit(zoneColour(s.zone)));
+    }
+
+    const auto n = static_cast<float>(scale_.size());
+    const float pitch = barLength / n;
+    const float gap = pitch >= 3.0f ? 1.0f : 0.0f;
+    const float across = vertical ? area.getWidth() : area.getHeight();
+    const float laneGap = channels_ > 1 ? 1.0f : 0.0f;
+    const float lane = (across - laneGap * static_cast<float>(channels_ - 1)) / static_cast<float>(channels_);
+    for (int c = 0; c < channels_; ++c) {
+        auto& m = meters_[static_cast<std::size_t>(c)];
+        const float offset = std::round(static_cast<float>(c) * (lane + laneGap));
+        const float size = std::round(static_cast<float>(c + 1) * lane + static_cast<float>(c) * laneGap) - offset;
+        m.segments.clear();
+        for (std::size_t i = 0; i < scale_.size(); ++i) {
+            const float from = std::round(static_cast<float>(i) * pitch);
+            const float to = std::round(static_cast<float>(i + 1) * pitch) - gap;
+            if (vertical)
+                m.segments.emplace_back(area.getX() + offset, area.getBottom() - to, size, std::max(1.0f, to - from));
+            else
+                m.segments.emplace_back(area.getX() + from, area.getY() + offset, std::max(1.0f, to - from), size);
+        }
+        m.clipLight = vertical ? clipArea.withX(clipArea.getX() + offset).withWidth(size)
+                               : clipArea.withY(clipArea.getY() + offset).withHeight(size);
+        m.lit = meter::litSegments(scale_, m.ballistics.levelDb);
+        m.peak = -1;
+    }
+}
+
+void LevelMeter::paint(juce::Graphics& g)
+{
+    g.fillAll(ezm::theme::well);
+    for (int c = 0; c < channels_; ++c) {
+        const auto& m = meters_[static_cast<std::size_t>(c)];
+        for (std::size_t i = 0; i < m.segments.size(); ++i) {
+            const int index = static_cast<int>(i);
+            g.setColour(index < m.lit || index == m.peak ? litColours_[i] : unlitColours_[i]);
+            g.fillRect(m.segments[i]);
+        }
+        g.setColour(m.clip ? ezm::theme::meterRed : ezm::theme::unlit(ezm::theme::meterRed));
+        g.fillRect(m.clipLight);
+    }
+}

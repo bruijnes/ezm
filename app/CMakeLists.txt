@@ -37,7 +37,12 @@ target_sources(EZM PRIVATE
     src/VirtualCamera.cpp
     src/BrowserVideo.cpp
     src/RealtimeProcess.cpp
+    src/LevelMeter.cpp
+    src/CameraPreview.cpp
     src/MainComponent.cpp)
+
+# EzmTheme.h: the look, shared with EZM's own plugins.
+target_include_directories(EZM PRIVATE ${PROJECT_SOURCE_DIR}/plugins/common)
 
 target_compile_definitions(EZM PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:EZM,JUCE_PRODUCT_NAME>"
@@ -87,12 +92,15 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/SessionTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/UpdaterTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/LegacyTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/LevelMeterTests.cpp
+    src/LevelMeter.cpp
+    src/CameraPreview.cpp
     src/Session.cpp
     src/PluginInsert.cpp
     src/Updater.cpp
     src/InstallInfo.cpp
     src/Legacy.cpp)
-target_include_directories(ezm_app_tests PRIVATE src)
+target_include_directories(ezm_app_tests PRIVATE src ${PROJECT_SOURCE_DIR}/plugins/common)
 target_compile_definitions(ezm_app_tests PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

@@ -3,6 +3,9 @@
 #include "MainComponent.h"
 
 #include "BuildInfo.h"
+#include "LevelMeter.h"
+
+#include <EzmTheme.h>
 
 #include <ezm/FaderLaw.h>
 
@@ -10,10 +13,11 @@
 
 namespace {
 
-const auto kBackground = juce::Colour(0xff1c1f26);
-const auto kPanel = juce::Colour(0xff272b35);
-const auto kAccent = juce::Colour(0xff3ad6c5);
-const auto kWarn = juce::Colour(0xffffb347);
+namespace theme = ezm::theme;
+const auto kBackground = theme::background;
+const auto kPanel = theme::panel;
+const auto kAccent = theme::accent;
+const auto kWarn = theme::warn;
 
 ezm::NodeId inputFeeding(const ezm::RoutingGraph& g, ezm::NodeId strip)
 {
@@ -22,32 +26,28 @@ ezm::NodeId inputFeeding(const ezm::RoutingGraph& g, ezm::NodeId strip)
     return ezm::kInvalidNode;
 }
 
-class Meter final : public juce::Component, public juce::SettableTooltipClient
+// What EZM Camera shows, for the preview next to the output strips.
+CameraPreviewState previewState(const CameraOutput& camera)
 {
-public:
-    void push(float peak)
-    {
-        level_ = std::max(peak, level_ * 0.85f); // ~30 Hz refresh, fast attack, smooth release
-        repaint();
+    const auto dot = juce::String::fromUTF8(" \xc2\xb7 ");
+    CameraPreviewState state;
+    state.on = camera.enabled();
+    if (!state.on) {
+        state.label = "Camera off";
+        return state;
     }
-
-    void paint(juce::Graphics& g) override
-    {
-        const auto area = getLocalBounds().toFloat();
-        g.setColour(juce::Colours::black);
-        g.fillRoundedRectangle(area, 2.0f);
-        const float db = ezm::fader::gainToDb(level_);
-        const float norm = juce::jlimit(0.0f, 1.0f, (db + 60.0f) / 60.0f);
-        const bool horizontal = area.getWidth() > area.getHeight();
-        const auto bar = horizontal ? area.withWidth(area.getWidth() * norm)
-                                    : area.withTop(area.getBottom() - area.getHeight() * norm);
-        g.setColour(db > -1.0f ? juce::Colours::red : db > -12.0f ? kWarn : kAccent);
-        g.fillRoundedRectangle(bar, 2.0f);
-    }
-
-private:
-    float level_ = 0.0f;
-};
+    state.frame = camera.shownFrame();
+    state.serial = camera.shownSerial();
+    const bool image = state.frame.isValid();
+    if (camera.showingBrowserVideo())
+        state.label = "Browser video" + dot + juce::String(juce::roundToInt(camera.browserFps())) + " fps";
+    else if (camera.source() == VirtualCamera::Source::Browser)
+        state.label = (image ? "Image" : "Idle frame") + dot + "no browser video";
+    else
+        state.label = image ? juce::String("Image") : "Idle frame" + dot + "no image";
+    if (camera.busy()) state.label = "Setting up...";
+    return state;
+}
 
 } // namespace
 
@@ -67,7 +67,7 @@ public:
         hint_.setText("Order = fader order. Channels on the MCU fill the surface faders in this order; "
                       "use BANK on the surface for more than 8. Stereo links a channel with the next one.",
                       juce::dontSendNotification);
-        hint_.setColour(juce::Label::textColourId, juce::Colours::grey);
+        hint_.setColour(juce::Label::textColourId, theme::textMuted);
         addAndMakeVisible(hint_);
         hideInactive_.onClick = [this] { setInactiveHidden(); };
         followMixer_.setTooltip("On: the MCU shows exactly the channels shown in the mixer, in the same order, so "
@@ -83,7 +83,7 @@ public:
             summary_.setText({}, juce::dontSendNotification);
             changed(false);
         };
-        summary_.setColour(juce::Label::textColourId, juce::Colours::grey);
+        summary_.setColour(juce::Label::textColourId, theme::textMuted);
         addAndMakeVisible(hideInactive_);
         addAndMakeVisible(showAll_);
         addAndMakeVisible(summary_);
@@ -128,7 +128,7 @@ private:
             auto row = std::make_unique<Row>();
             row->key = strip->key;
             row->activity.setFont(juce::FontOptions(11.0f));
-            row->activity.setColour(juce::Label::textColourId, juce::Colours::grey);
+            row->activity.setColour(juce::Label::textColourId, theme::textMuted);
             row->activity.setJustificationType(juce::Justification::centredRight);
             row->name.setText(strip->displayName, juce::dontSendNotification);
             row->name.setEditable(false, true, false); // double-click to rename
@@ -335,15 +335,15 @@ public:
         for (auto* label : { &trimLabel_, &panLabel_ }) {
             label->setJustificationType(juce::Justification::centred);
             label->setFont(juce::FontOptions(11.0f));
-            label->setColour(juce::Label::textColourId, juce::Colours::grey);
+            label->setColour(juce::Label::textColourId, theme::textMuted);
             label->setInterceptsMouseClicks(false, false);
             addAndMakeVisible(*label);
         }
-        inputMeter_.setTooltip("Input level after trim");
+        inputMeter_.setTooltip("Input level after trim (click to clear the clip light)");
         addAndMakeVisible(inputMeter_);
 
-        setupToggle(mute_, juce::Colours::red, [this] { state().mute.store(mute_.getToggleState()); });
-        setupToggle(solo_, juce::Colours::yellow, [this] { state().solo.store(solo_.getToggleState()); });
+        setupToggle(mute_, theme::mute, [this] { state().mute.store(mute_.getToggleState()); });
+        setupToggle(solo_, theme::solo, [this] { state().solo.store(solo_.getToggleState()); });
         setupToggle(mic_, kWarn, [this] { owner_.setMicLoopGuard(id_, mic_.getToggleState()); });
         mic_.setTooltip("This input is a microphone that can hear the monitor speakers. Its fader and the "
                         "monitor fader lock each other: raising the monitors closes this mic, opening this "
@@ -352,6 +352,8 @@ public:
         fx_.setTooltip("VST3 inserts");
         fx_.onClick = [this] { showInsertMenu(); };
         addAndMakeVisible(fx_);
+        meter_.setNumChannels(graph.node(id)->numChannels > 1 ? 2 : 1);
+        meter_.setTooltip("Level after the fader (click to clear the clip light)");
         addAndMakeVisible(meter_);
         syncFromState();
     }
@@ -371,20 +373,19 @@ public:
         solo_.setToggleState(s.solo.load(), juce::dontSendNotification);
         mic_.setToggleState(owner_.hasMicLoopGuard(id_), juce::dontSendNotification);
         fx_.setButtonText("FX " + juce::String(static_cast<int>(s.inserts.size())));
-        meter_.push(std::max(s.meters[0].take(ezm::kMeterGui), s.meters[1].take(ezm::kMeterGui)));
-        inputMeter_.push(std::max(s.inputMeters[0].take(ezm::kMeterGui), s.inputMeters[1].take(ezm::kMeterGui)));
+        meter_.update(s.meters[0].take(ezm::kMeterGui), s.meters[1].take(ezm::kMeterGui));
+        inputMeter_.update(std::max(s.inputMeters[0].take(ezm::kMeterGui), s.inputMeters[1].take(ezm::kMeterGui)));
         sync(trim_, s.trimDb.load());
     }
 
     void paint(juce::Graphics& g) override
     {
         const bool selected = owner_.surfaceLink().surface().selected() == id_;
+        const auto r = getLocalBounds().reduced(2).toFloat();
         g.setColour(kPanel);
-        g.fillRoundedRectangle(getLocalBounds().reduced(2).toFloat(), 6.0f);
-        if (selected) {
-            g.setColour(kAccent);
-            g.drawRoundedRectangle(getLocalBounds().reduced(2).toFloat(), 6.0f, 2.0f);
-        }
+        g.fillRoundedRectangle(r, 4.0f);
+        g.setColour(selected ? kAccent : theme::border);
+        g.drawRoundedRectangle(r.reduced(selected ? 1.0f : 0.5f), 4.0f, selected ? 2.0f : 1.0f);
     }
 
     void resized() override
@@ -404,7 +405,7 @@ public:
         auto buttons = r.removeFromBottom(26);
         mute_.setBounds(buttons.removeFromLeft(buttons.getWidth() / 2).reduced(2));
         solo_.setBounds(buttons.reduced(2));
-        meter_.setBounds(r.removeFromRight(10).withTrimmedBottom(20));
+        meter_.setBounds(r.removeFromRight(meter_.numChannels() > 1 ? 13 : 8).withTrimmedBottom(20));
         fader_.setBounds(r);
     }
 
@@ -415,7 +416,7 @@ private:
     {
         b.setClickingTogglesState(true);
         b.setColour(juce::TextButton::buttonOnColourId, on);
-        b.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+        b.setColour(juce::TextButton::textColourOnId, theme::onAccent);
         b.onClick = std::move(onClick);
         addAndMakeVisible(b);
     }
@@ -472,9 +473,9 @@ private:
     juce::Label name_;
     juce::Slider fader_, pan_, trim_;
     juce::Label trimLabel_{ {}, "TRIM" }, panLabel_{ {}, "PAN" };
-    Meter inputMeter_;
+    LevelMeter inputMeter_{ LevelMeter::Orientation::Horizontal };
     juce::TextButton mute_{ "M" }, solo_{ "S" }, mic_{ "MIC" }, fx_{ "FX" };
-    Meter meter_;
+    LevelMeter meter_;
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 
@@ -492,7 +493,7 @@ public:
         hint_.setText("Click a cell to route; click a column header to route all channels there. "
                       "Right-click a bus to remove it.",
                       juce::dontSendNotification);
-        hint_.setColour(juce::Label::textColourId, juce::Colours::grey);
+        hint_.setColour(juce::Label::textColourId, theme::textMuted);
         addAndMakeVisible(hint_);
         addAndMakeVisible(header_);
         addAndMakeVisible(names_);
@@ -603,7 +604,7 @@ private:
                     g.setColour(kPanel.brighter(0.15f));
                     g.fillRect(b);
                 }
-                g.setColour(m_.rows_[r].isBus ? kWarn : juce::Colours::white);
+                g.setColour(m_.rows_[r].isBus ? kWarn : theme::text);
                 g.drawText(m_.rows_[r].name, b.withTrimmedLeft(4), juce::Justification::centredLeft, true);
             }
         }
@@ -644,7 +645,7 @@ private:
                         g.setColour(m_.columns_[c].isBus ? kWarn : kAccent);
                         g.fillRoundedRectangle(box, 3.0f);
                     } else {
-                        g.setColour(juce::Colours::grey.withAlpha(0.6f));
+                        g.setColour(theme::textDim);
                         g.drawRoundedRectangle(box, 3.0f, 1.2f);
                     }
                 }
@@ -752,7 +753,7 @@ public:
         dim_.setText("DIM", juce::dontSendNotification);
         dim_.setJustificationType(juce::Justification::centred);
         dim_.setColour(juce::Label::backgroundColourId, kWarn);
-        dim_.setColour(juce::Label::textColourId, juce::Colours::black);
+        dim_.setColour(juce::Label::textColourId, theme::onAccent);
         dim_.setTooltip("Loop guard: dimmed while a microphone that hears these speakers is live");
         addChildComponent(dim_);
 
@@ -774,12 +775,13 @@ public:
         addAndMakeVisible(fader_);
 
         mute_.setClickingTogglesState(true);
-        mute_.setColour(juce::TextButton::buttonOnColourId, juce::Colours::red);
-        mute_.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+        mute_.setColour(juce::TextButton::buttonOnColourId, theme::mute);
+        mute_.setColour(juce::TextButton::textColourOnId, theme::onAccent);
         mute_.onClick = [this] { state().mute.store(mute_.getToggleState()); };
         addAndMakeVisible(mute_);
-        addAndMakeVisible(meterL_);
-        addAndMakeVisible(meterR_);
+        meter_.setNumChannels(graph.node(id)->numChannels > 1 ? 2 : 1);
+        meter_.setTooltip("Output level (click to clear the clip lights)");
+        addAndMakeVisible(meter_);
         syncFromState();
     }
 
@@ -791,15 +793,16 @@ public:
             fader_.setValue(pos, juce::dontSendNotification);
         mute_.setToggleState(s.mute.load(), juce::dontSendNotification);
         dim_.setVisible(s.loopDimActive.load());
-        const int channels = graph_.node(id_)->numChannels;
-        meterL_.push(s.meters[0].take(ezm::kMeterGui));
-        meterR_.push(channels > 1 ? s.meters[1].take(ezm::kMeterGui) : 0.0f);
+        meter_.update(s.meters[0].take(ezm::kMeterGui), s.meters[1].take(ezm::kMeterGui));
     }
 
     void paint(juce::Graphics& g) override
     {
-        g.setColour(kPanel.brighter(0.08f));
-        g.fillRoundedRectangle(getLocalBounds().reduced(2).toFloat(), 6.0f);
+        const auto r = getLocalBounds().reduced(2).toFloat();
+        g.setColour(theme::panelRaised);
+        g.fillRoundedRectangle(r, 4.0f);
+        g.setColour(theme::border);
+        g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
     }
 
     void resized() override
@@ -809,10 +812,7 @@ public:
         dim_.setBounds(r.removeFromTop(22).reduced(4, 2));
         r.removeFromTop(54); // line the fader up with the input strips
         mute_.setBounds(r.removeFromBottom(26).reduced(2));
-        auto meters = r.removeFromRight(22).withTrimmedBottom(20);
-        meterR_.setBounds(meters.removeFromRight(10));
-        meters.removeFromRight(2);
-        meterL_.setBounds(meters.removeFromRight(10));
+        meter_.setBounds(r.removeFromRight(meter_.numChannels() > 1 ? 17 : 10).withTrimmedBottom(20));
         fader_.setBounds(r);
     }
 
@@ -825,10 +825,10 @@ private:
     juce::Label name_, dim_;
     juce::Slider fader_;
     juce::TextButton mute_{ "M" };
-    Meter meterL_, meterR_;
+    LevelMeter meter_;
 };
 
-MainComponent::MainComponent()
+MainComponent::MainComponent() : preview_([this] { return previewState(camera_); })
 {
     title_.setText("EZM", juce::dontSendNotification);
     title_.setFont(juce::FontOptions(22.0f, juce::Font::bold));
@@ -837,7 +837,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(status_);
     version_.setText("v" + BuildInfo::version() + "\n" + BuildInfo::build(), juce::dontSendNotification);
     version_.setFont(juce::FontOptions(11.0f));
-    version_.setColour(juce::Label::textColourId, juce::Colours::grey);
+    version_.setColour(juce::Label::textColourId, theme::textMuted);
     version_.setJustificationType(juce::Justification::centredLeft);
     version_.setTooltip(BuildInfo::full());
     addAndMakeVisible(version_);
@@ -852,7 +852,7 @@ MainComponent::MainComponent()
     fadersButton_.onClick = [this] { showLayoutEditor(); };
     routingButton_.onClick = [this] { showRoutingMatrix(); };
     sessionButton_.onClick = [this] { showSessionMenu(); };
-    recordButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colours::red);
+    recordButton_.setColour(juce::TextButton::buttonOnColourId, theme::mute);
     recordButton_.setTooltip("Record all inputs (unprocessed) and all outputs to WAV, for debugging");
     recordButton_.onClick = [this] { toggleRecording(); };
     addAndMakeVisible(recordButton_);
@@ -862,9 +862,13 @@ MainComponent::MainComponent()
     addAndMakeVisible(routingButton_);
     addAndMakeVisible(surfaceButton_);
     reloadButton_.setColour(juce::TextButton::buttonOnColourId, kAccent);
-    reloadButton_.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    reloadButton_.setColour(juce::TextButton::textColourOnId, theme::onAccent);
     reloadButton_.onReload = [this] { reload(); };
     addAndMakeVisible(reloadButton_);
+
+    preview_.onClose = [this] { setPreviewShown(false); };
+    addChildComponent(preview_);
+    preview_.setVisible(host_.settings().getBoolValue(kPreviewKey, true));
 
     viewport_.setViewedComponent(&stripHolder_, false);
     viewport_.setScrollBarsShown(false, true);
@@ -1024,12 +1028,24 @@ void MainComponent::showLayoutEditor()
 void MainComponent::paint(juce::Graphics& g)
 {
     g.fillAll(kBackground);
+    g.setColour(theme::topBar);
+    g.fillRect(getLocalBounds().removeFromTop(kTopBarHeight));
+    g.setColour(theme::border);
+    g.fillRect(0, kTopBarHeight - 1, getWidth(), 1);
+}
+
+void MainComponent::setPreviewShown(bool shown)
+{
+    host_.settings().setValue(kPreviewKey, shown);
+    host_.settings().saveIfNeeded();
+    preview_.setVisible(shown);
+    resized();
 }
 
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
-    auto top = r.removeFromTop(44).reduced(8, 6);
+    auto top = r.removeFromTop(kTopBarHeight).reduced(8, 6);
     title_.setBounds(top.removeFromLeft(70));
     version_.setBounds(top.removeFromLeft(150));
     reloadButton_.setBounds(top.removeFromRight(120).reduced(2));
@@ -1044,6 +1060,13 @@ void MainComponent::resized()
     loopWarning_.setBounds(top);
 
     r.reduce(6, 6);
+    // The camera preview: a column of its own at the right, so that it takes no height
+    // from the faders (the channel strips scroll sideways). Smaller in narrow windows.
+    if (preview_.isVisible()) {
+        const int width = getWidth() >= 900 ? CameraPreview::kPreferredWidth : 160;
+        auto column = r.removeFromRight(width + 8).withTrimmedLeft(8);
+        preview_.setBounds(column.withHeight(CameraPreview::heightForWidth(width)).withY(column.getY() + 2));
+    }
     constexpr int kStripWidth = 96;
     for (auto it = outputs_.rbegin(); it != outputs_.rend(); ++it)
         (*it)->setBounds(r.removeFromRight(kStripWidth + 10).withTrimmedBottom(viewport_.getScrollBarThickness()));
@@ -1243,6 +1266,7 @@ void MainComponent::showCameraMenu()
     menu.addSectionHeader("EZM Camera: " + camera_.describe());
     menu.addItem("Enable EZM Camera", ready, camera_.enabled(),
                  [this, report, on = !camera_.enabled()] { camera_.setEnabled(on, report); });
+    menu.addItem("Show preview", true, preview_.isVisible(), [this] { setPreviewShown(!preview_.isVisible()); });
     menu.addSeparator();
     using VirtualCamera::Source;
     menu.addItem("Source: Image", true, camera_.source() == Source::Image, [this] { camera_.setSource(Source::Image); });

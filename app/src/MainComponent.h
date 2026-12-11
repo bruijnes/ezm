@@ -3,6 +3,7 @@
 #pragma once
 
 #include "AudioHost.h"
+#include "CameraPreview.h"
 #include "ChannelActivity.h"
 #include "PluginInsert.h"
 #include "ReloadButton.h"
@@ -56,6 +57,7 @@ private:
     void showSurfaceMenu();
     void showCameraMenu();
     void showBrowserExtensionHelp();
+    void setPreviewShown(bool shown); // saved in the settings
     void updateStatus();
 
     // Which channels are in use, for "Hide inactive" in the Faders dialog.
@@ -68,6 +70,9 @@ private:
     AudioHost host_;
     SurfaceLink surfaceLink_{ host_.graph() };
     CameraOutput camera_{ host_.settings() }; // "EZM Camera" (in EZM's settings, not per device)
+    CameraPreview preview_; // what EZM Camera shows (Camera menu: Show preview)
+    static constexpr const char* kPreviewKey = "cameraPreview";
+    static constexpr int kTopBarHeight = 44;
 
     float faderMaxDb_ = 10.0f;
     ezm::FaderInterlock interlock_; // MIC channels <-> monitor fader

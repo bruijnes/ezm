@@ -3,6 +3,8 @@
 // Shared parameter text and editor for EZM's own plugins.
 #pragma once
 
+#include "EzmTheme.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -61,6 +63,9 @@ inline int resetToDefaults(juce::AudioProcessor& processor)
 // seconds), the second resets. No modal dialog: these plugins run live, where a dialog
 // in the plugin window is easy to lose behind the host and blocks the other controls,
 // while a single stray click must not change the sound on air. Hosts can undo the reset.
+//
+// The editor brings EZM's look (EzmTheme.h) along: it sets it on itself, so it looks the
+// same in any host, whatever the host's default look is.
 class ParameterEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -70,6 +75,7 @@ public:
 
     explicit ParameterEditor(juce::AudioProcessor& owner) : AudioProcessorEditor(owner)
     {
+        setLookAndFeel(&lookAndFeel_);
         for (auto* p : owner.getParameters()) {
             auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
             if (ranged == nullptr) continue;
@@ -90,6 +96,7 @@ public:
                 row->sliderAttachment = std::make_unique<juce::SliderParameterAttachment>(*ranged, row->slider);
                 addAndMakeVisible(row->slider);
                 row->unit.setText(ranged->getLabel(), juce::dontSendNotification);
+                row->unit.setColour(juce::Label::textColourId, ezm::theme::textMuted);
                 addAndMakeVisible(row->unit);
             }
             rows_.push_back(std::move(row));
@@ -100,6 +107,8 @@ public:
         addAndMakeVisible(reset_);
         setSize(560, 24 + static_cast<int>(rows_.size()) * kRowHeight + kFooterHeight);
     }
+
+    ~ParameterEditor() override { setLookAndFeel(nullptr); }
 
     // The reset button, for tests.
     juce::TextButton& resetButton() noexcept { return reset_; }
@@ -149,7 +158,7 @@ private:
         armed_ = armed;
         reset_.setButtonText(armed ? kArmedText : kResetText);
         if (armed)
-            reset_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8a2c2c));
+            reset_.setColour(juce::TextButton::buttonColourId, ezm::theme::danger);
         else
             reset_.removeColour(juce::TextButton::buttonColourId);
     }
@@ -161,6 +170,7 @@ private:
         std::unique_ptr<juce::SliderParameterAttachment> sliderAttachment;
         std::unique_ptr<juce::ComboBoxParameterAttachment> comboAttachment;
     };
+    ezm::theme::LookAndFeel lookAndFeel_; // first: the children below go before it
     std::vector<std::unique_ptr<Row>> rows_;
     juce::TextButton reset_;
     bool armed_ = false;

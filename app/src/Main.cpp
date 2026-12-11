@@ -9,6 +9,7 @@
 #include "VirtualCamera.h"
 #include "VirtualDevices.h"
 
+#include <EzmTheme.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 class EzmApplication final : public juce::JUCEApplication
@@ -77,9 +78,14 @@ public:
         // Settings of versions before the installer: %APPDATA%\EZM -> %APPDATA%\Deep Media\EZM.
         Legacy::moveSettingsFolder(Legacy::oldUserSettingsFolder(), Legacy::userSettingsFolder());
         RealtimeProcess::enable(); // no ticks when the window is hidden or minimised
+        juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel_); // every window and dialog
         window_ = std::make_unique<MainWindow>();
     }
-    void shutdown() override { window_.reset(); }
+    void shutdown() override
+    {
+        window_.reset();
+        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
+    }
     void systemRequestedQuit() override { quit(); }
 
 private:
@@ -91,7 +97,7 @@ private:
     public:
         MainWindow()
             : DocumentWindow("EZM - Easy Mixer " + BuildInfo::version() + "  (build " + BuildInfo::build() + ")",
-                             juce::Colour(0xff1c1f26), DocumentWindow::allButtons)
+                             ezm::theme::background, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar(true);
             setContentOwned(new MainComponent(), true);
@@ -122,6 +128,7 @@ private:
         juce::PropertiesFile& settings() { return static_cast<MainComponent*>(getContentComponent())->host().settings(); }
     };
 
+    ezm::theme::LookAndFeel lookAndFeel_; // outlives the windows (declared before them)
     std::unique_ptr<MainWindow> window_;
 };
 

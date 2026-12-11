@@ -110,6 +110,14 @@ public:
     // One line for the menu: "On", "Off", "Not installed", ...
     juce::String describe() const;
 
+    // What the camera shows now, for EZM's preview (message thread): the 1280x720 frame
+    // (null: the idle frame), a serial that changes with it, whether it is a browser
+    // frame, and the browser frames received in the last second.
+    const juce::Image& shownFrame() const noexcept { return showingBrowser_ ? browserFrame_ : frame_; }
+    juce::uint64 shownSerial() const noexcept { return shownSerial_; }
+    bool showingBrowserVideo() const noexcept { return showingBrowser_; }
+    double browserFps() const;
+
 private:
     void timerCallback() override;
     void rebuildFrame();
@@ -117,6 +125,8 @@ private:
     bool openSection();
     void closeSection();
     void updateBrowserServer();
+    void pollBrowser();
+    void shownChanged();
     void runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done);
 
     juce::PropertiesFile& settings_;
@@ -129,6 +139,7 @@ private:
     juce::Image source_;  // the loaded image
     juce::Image frame_;   // the image as the camera shows it (null: idle)
     bool dirty_ = true;   // what the camera shows changed, not published yet
+    juce::uint64 shownSerial_ = 1;
     juce::uint32 lastHeartbeat_ = 0;
 
     VirtualCamera::Source sourceKind_ = VirtualCamera::Source::Image;

@@ -586,6 +586,14 @@ void CameraOutput::setSource(VirtualCamera::Source source)
 
 juce::String CameraOutput::browserStatus() const { return browser_->describe(); }
 
+double CameraOutput::browserFps() const { return browser_->status().fps; }
+
+void CameraOutput::shownChanged()
+{
+    dirty_ = true;
+    ++shownSerial_;
+}
+
 void CameraOutput::newPairingCode()
 {
     pairingCode_ = freshPairingCode();
@@ -627,7 +635,7 @@ void CameraOutput::rebuildFrame()
                                                             static_cast<int>(ezm::camera::kHeight), mirror_)
                                : juce::Image();
     browser_->setRender(fit_, mirror_); // from the next browser frame on
-    dirty_ = true;
+    shownChanged();
 }
 
 bool CameraOutput::openSection()
@@ -684,13 +692,29 @@ void CameraOutput::timerCallback()
 {
     updateBrowserServer();
     if (!enabled_) {
+        if (showingBrowser_) {
+            showingBrowser_ = false;
+            shownChanged();
+        }
         if (section_) {
             section_->writer->clear(VirtualCamera::wallClock());
             closeSection();
         }
         return;
     }
+    // Before the shared memory exists too (no app has opened the camera yet), so that
+    // EZM's preview shows the browser video.
+    pollBrowser();
     if (!section_ && !openSection()) return;
+    if (dirty_) publish();
+    if (const auto now = juce::Time::getMillisecondCounter(); now - lastHeartbeat_ >= 1000) {
+        lastHeartbeat_ = now;
+        section_->writer->heartbeat(VirtualCamera::wallClock());
+    }
+}
+
+void CameraOutput::pollBrowser()
+{
     if (sourceKind_ == VirtualCamera::Source::Browser) {
         juce::Image frame;
         const bool taken = browser_->takeFrame(frame, browserSerial_);
@@ -698,18 +722,13 @@ void CameraOutput::timerCallback()
         if (taken && fresh) {
             browserFrame_ = frame;
             showingBrowser_ = true;
-            dirty_ = true;
+            shownChanged();
         } else if (showingBrowser_ && !fresh) {
             showingBrowser_ = false; // nothing new for a second: back to the image
-            dirty_ = true;
+            shownChanged();
         }
     } else if (showingBrowser_) {
         showingBrowser_ = false;
-        dirty_ = true;
-    }
-    if (dirty_) publish();
-    if (const auto now = juce::Time::getMillisecondCounter(); now - lastHeartbeat_ >= 1000) {
-        lastHeartbeat_ = now;
-        section_->writer->heartbeat(VirtualCamera::wallClock());
+        shownChanged();
     }
 }
