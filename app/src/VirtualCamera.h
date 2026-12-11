@@ -6,8 +6,13 @@
 #include <juce_graphics/juce_graphics.h>
 #include <juce_events/juce_events.h>
 
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <vector>
+
+#include "AnimatedImage.h"
 
 // "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
 // OBS, browsers) can pick like a webcam. Its media source, EZMCamera.dll (camera/), runs
@@ -70,7 +75,10 @@ class BrowserVideoServer;
 
 // The camera as EZM's settings describe it: enabled, the source, the image and how it
 // fits. Writes the frame into the shared memory when it changes and a heartbeat every
-// second. While the camera is enabled it also runs the browser video server (on
+// second. An animated GIF plays: its frames are composed and scaled to the camera's size
+// on a background thread when the image, fit or mirror changes (the first frame shows
+// meanwhile; anim::kMaxFrames bounds the memory), then the timer shows each frame for its
+// delay, by the steady clock, looping as the GIF says. While the camera is enabled it also runs the browser video server (on
 // 127.0.0.1 only), so that the extension can connect and tell what EZM shows.
 class CameraOutput final : private juce::Timer
 {
@@ -118,6 +126,8 @@ public:
     const juce::Image& shownFrame() const noexcept { return showingBrowser_ ? browserFrame_ : frame_; }
     juce::uint64 shownSerial() const noexcept { return shownSerial_; }
     bool showingBrowserVideo() const noexcept { return showingBrowser_; }
+    // The animated GIF's frame count (0: a still image, or its frames are still loading).
+    std::size_t animationFrames() const noexcept { return animFrames_.size(); }
     double browserFps() const;
 
 private:
@@ -129,6 +139,9 @@ private:
     void updateBrowserServer();
     void pollBrowser();
     void shownChanged();
+    void loadAnimation();
+    void stopAnimation();
+    void advanceAnimation();
     void runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done);
 
     juce::PropertiesFile& settings_;
@@ -143,6 +156,15 @@ private:
     bool dirty_ = true;   // what the camera shows changed, not published yet
     juce::uint64 shownSerial_ = 1;
     juce::uint32 lastHeartbeat_ = 0;
+
+    // Animated GIF (image source): the frames at the camera's size and when each shows.
+    std::vector<juce::Image> animFrames_;
+    anim::Timeline animTimeline_;
+    std::chrono::steady_clock::time_point animStart_; // when the current image was chosen
+    std::size_t animIndex_ = 0;                       // the frame in frame_
+    std::shared_ptr<std::atomic<bool>> animCancel_;   // the loading job's; set when it is no longer wanted
+    juce::ThreadPool animLoader_{ juce::ThreadPoolOptions{}.withThreadName("EZM Camera GIF").withNumberOfThreads(1).withDesiredThreadPriority(
+        juce::Thread::Priority::low) };
 
     VirtualCamera::Source sourceKind_ = VirtualCamera::Source::Image;
     juce::String pairingCode_;

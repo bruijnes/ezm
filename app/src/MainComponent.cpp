@@ -39,12 +39,14 @@ CameraPreviewState previewState(const CameraOutput& camera)
     state.frame = camera.shownFrame();
     state.serial = camera.shownSerial();
     const bool image = state.frame.isValid();
+    const auto frames = camera.animationFrames();
+    const auto imageLabel = frames > 0 ? "Animated GIF" + dot + juce::String(static_cast<int>(frames)) + " frames" : juce::String("Image");
     if (camera.showingBrowserVideo())
         state.label = "Browser video" + dot + juce::String(juce::roundToInt(camera.browserFps())) + " fps";
     else if (camera.source() == VirtualCamera::Source::Browser)
-        state.label = (image ? "Image" : "Idle frame") + dot + "no browser video";
+        state.label = (image ? imageLabel : juce::String("Idle frame")) + dot + "no browser video";
     else
-        state.label = image ? juce::String("Image") : "Idle frame" + dot + "no image";
+        state.label = image ? imageLabel : "Idle frame" + dot + "no image";
     if (camera.busy()) state.label = "Setting up...";
     else if (camera.lastError().isNotEmpty()) state.label = "Error: " + camera.lastError(); // (not describe(): it reads the registry)
     return state;

@@ -35,6 +35,8 @@ target_sources(EZM PRIVATE
     src/Legacy.cpp
     src/VirtualDevices.cpp
     src/VirtualCamera.cpp
+    src/AnimatedImage.cpp
+    src/GifCompose.cpp
     src/BrowserVideo.cpp
     src/RealtimeProcess.cpp
     src/LevelMeter.cpp
@@ -93,6 +95,9 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/UpdaterTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/LegacyTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/LevelMeterTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/AnimatedImageTests.cpp
+    src/AnimatedImage.cpp
+    src/GifCompose.cpp
     src/LevelMeter.cpp
     src/CameraPreview.cpp
     src/Session.cpp

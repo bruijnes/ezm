@@ -439,6 +439,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
     enabled_ = settings_.getBoolValue(kEnabledKey, false);
     fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
     mirror_ = settings_.getBoolValue(kMirrorKey, false);
+    animStart_ = std::chrono::steady_clock::now();
     if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
         imageFile_ = juce::File(path);
         source_ = juce::ImageFileFormat::loadFrom(imageFile_);
@@ -455,6 +456,8 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
 CameraOutput::~CameraOutput()
 {
     stopTimer();
+    stopAnimation();
+    animLoader_.removeAllJobs(true, 5000);
     browser_->stop();
     // EZM is going: show the idle frame now rather than after the heartbeat times out.
     if (section_ && section_->writer) section_->writer->clear(VirtualCamera::wallClock());
@@ -551,6 +554,7 @@ juce::String CameraOutput::setImage(const juce::File& file)
     }
     imageFile_ = file;
     source_ = image;
+    animStart_ = std::chrono::steady_clock::now(); // a new image plays from its start
     settings_.setValue(kImageKey, file.getFullPathName());
     settings_.saveIfNeeded();
     rebuildFrame();
@@ -608,8 +612,9 @@ void CameraOutput::updateBrowserServer()
     if (enabled_) browser_->start(browserPort_);
     else browser_->stop();
     browser_->setCameraState(browser, enabled_);
-    // Browser frames come at up to 30 per second: poll for them often enough.
-    const int interval = enabled_ && browser ? 15 : 250;
+    // Browser frames come at up to 30 per second: poll for them often enough. A GIF's
+    // frames change at their own times: look often enough to show each within a tick.
+    const int interval = enabled_ && (browser || !animFrames_.empty()) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
 
@@ -636,6 +641,56 @@ void CameraOutput::rebuildFrame()
                                : juce::Image();
     browser_->setRender(fit_, mirror_); // from the next browser frame on
     shownChanged();
+    loadAnimation(); // a GIF's frames at the new size, fit or mirror (the first frame until then)
+}
+
+void CameraOutput::stopAnimation()
+{
+    if (animCancel_) animCancel_->store(true);
+    animCancel_.reset();
+    animFrames_.clear(); // before a new job makes its own: never two sets in memory
+    animTimeline_ = {};
+    animIndex_ = 0;
+}
+
+void CameraOutput::loadAnimation()
+{
+    stopAnimation();
+    if (!source_.isValid() || !anim::looksLikeGif(imageFile_)) return;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    animCancel_ = cancel;
+    animLoader_.addJob([weak = juce::WeakReference<CameraOutput>(this), cancel, file = imageFile_, fit = fit_, mirror = mirror_] {
+        auto result = std::make_shared<anim::Animation>();
+        const auto render = [fit, mirror](const juce::Image& canvas) {
+            return VirtualCamera::renderFrame(canvas, fit, static_cast<int>(ezm::camera::kWidth), static_cast<int>(ezm::camera::kHeight),
+                                              mirror);
+        };
+        if (!anim::loadAnimation(file, anim::kMaxFrames, render, *cancel, *result)) return; // a still image (or cancelled)
+        juce::MessageManager::callAsync([weak, cancel, result] {
+            auto* self = weak.get();
+            if (self == nullptr || cancel->load() || self->animCancel_ != cancel) return; // replaced meanwhile
+            self->animFrames_ = std::move(result->frames);
+            self->animTimeline_ = result->timeline;
+            self->animIndex_ = 0;
+            self->frame_ = self->animFrames_.front();
+            if (!self->showingBrowser_) self->shownChanged();
+            self->advanceAnimation(); // to where the clock is (after a fit change: where it was)
+            self->updateBrowserServer(); // the faster timer
+        });
+    });
+}
+
+void CameraOutput::advanceAnimation()
+{
+    if (animFrames_.empty()) return;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - animStart_).count();
+    const auto index = std::min(animTimeline_.frameAt(elapsed), animFrames_.size() - 1);
+    if (index == animIndex_) return;
+    animIndex_ = index;
+    frame_ = animFrames_[index];
+    // Under browser video it is not shown: no new frame for the camera (pollBrowser marks
+    // the change when the image shows again).
+    if (!showingBrowser_) shownChanged();
 }
 
 bool CameraOutput::openSection()
@@ -705,6 +760,7 @@ void CameraOutput::timerCallback()
     // Before the shared memory exists too (no app has opened the camera yet), so that
     // EZM's preview shows the browser video.
     pollBrowser();
+    advanceAnimation();
     if (!section_ && !openSection()) return;
     if (dirty_) publish();
     if (const auto now = juce::Time::getMillisecondCounter(); now - lastHeartbeat_ >= 1000) {
