@@ -26,6 +26,7 @@
   let running = false;
   let linkReady = false;
   let encoding = false;     // one frame at a time in the encoder
+  let missed = false;       // a video frame came while the encoder or the link was busy
   let unacked = 0;          // frames handed to the service worker, not acknowledged yet
   let lastAck = 0;
   let lastSent = 0;
@@ -122,6 +123,7 @@
       if (msg.type === 'ack') {
         unacked = Math.max(0, unacked - 1);
         lastAck = Date.now();
+        catchUp();
       } else if (msg.type === 'status') {
         const wasReady = linkReady;
         linkReady = !!msg.linkReady;
@@ -156,6 +158,7 @@
     if (running) finish('', false);
     video = chosen;
     running = true;
+    missed = false;
     lostSince = blackSince = frozenSince = 0;
     lastHash = '';
     note = '';
@@ -280,8 +283,13 @@
   }
 
   async function capture() {
-    if (!running || !video || !port || !linkReady || encoding || unacked >= MAX_UNACKED) return;
+    if (!running || !video || !port || !linkReady) return;
     if (video.paused || video.ended || video.readyState < 2 || !video.videoWidth) return;
+    if (encoding || unacked >= MAX_UNACKED) {
+      missed = true; // taken as soon as the frame before is out (catchUp)
+      return;
+    }
+    missed = false;
     const now = performance.now();
     // At most FPS frames a second, on average: a token bucket, so that video frames that
     // the browser presents unevenly (16 ms, then 50 ms apart) all get through at 30 fps,
@@ -335,7 +343,17 @@
       }
     } finally {
       encoding = false;
+      catchUp();
     }
+  }
+
+  // A video frame that came while the one before was still being encoded or sent is taken
+  // now (the video still shows it, or a newer one), instead of waiting for the next frame:
+  // otherwise frames that arrive a little early are lost and the picture stutters.
+  function catchUp() {
+    if (!missed || encoding || unacked >= MAX_UNACKED) return;
+    missed = false;
+    Promise.resolve().then(capture); // not a timer: timers of a hidden tab are throttled
   }
 
   chrome.runtime.onMessage.addListener((msg, from, reply) => {

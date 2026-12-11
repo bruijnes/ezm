@@ -25,6 +25,11 @@ function showStatus(status) {
   let text = (status && status.message) || (state === 'idle' ? 'Not sending.' : '');
   if (state === 'sending' && status.fps) text += ` (${status.fps} fps)`;
   $('status-text').textContent = text;
+  // Whether the browser treats the tab as being captured (see offscreen.js).
+  const awake = state === 'sending' || state === 'waiting' ? status.keepAwake : null;
+  $('awake').hidden = !(awake && awake.text);
+  $('awake').textContent = awake ? awake.text : '';
+  $('awake').className = 'awake ' + (awake ? awake.state : '');
   $('stop').hidden = !(state === 'sending' || state === 'waiting');
 }
 
