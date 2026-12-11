@@ -1299,9 +1299,15 @@ void MainComponent::showBrowserExtensionHelp()
           "- In the browser: start the video, then right-click it and choose \"Send video to EZM Camera\" "
           "(on YouTube right-click twice for the browser's own menu), or click the extension's button and "
           "pick the video. \"Stop sending\" is in the same places.\n\n"
-          "While the video is paused or nothing arrives, EZM Camera shows the image. Keep the browser "
-          "window visible (not minimized): browsers slow down or stop video in hidden tabs. Protected "
+          "While the video is paused or nothing arrives, EZM Camera shows the image. Protected "
           "(DRM) video such as Netflix cannot be sent.\n\n"
+          "While it sends, the extension captures the tab (the browser shows its \"being captured\" icon "
+          "on the tab; the extension's button says \"Tab kept awake\"). A captured tab keeps running at "
+          "full speed in the background, minimized or covered, and is not put to sleep or discarded by "
+          "Energy Saver, Memory Saver, Edge's sleeping tabs or efficiency mode. Its sound is not "
+          "captured and plays as usual. After updating EZM, click the reload button of EZM Camera in "
+          "chrome://extensions (edge://extensions). Energy Saver still limits the whole browser to "
+          "30 frames per second; that is EZM Camera's rate anyway.\n\n"
           "Sound: let the browser play to one of the EZM Virtual devices (Windows sound settings, "
           "or the site's own output choice) and route that channel in EZM as usual.";
     juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::InfoIcon, "EZM Camera: browser video", text, "Show folder", "Close",
