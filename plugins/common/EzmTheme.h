@@ -132,7 +132,7 @@ public:
         const float radius = juce::jmin(bounds.getWidth(), bounds.getHeight()) * 0.5f;
         const auto centre = bounds.getCentre();
         const float arcRadius = radius - 2.0f;
-        const float body = arcRadius - 4.0f;
+        const float body = juce::jmax(1.0f, arcRadius - 4.0f);
         const float angle = startAngle + pos * (endAngle - startAngle);
         const bool enabled = slider.isEnabled();
         const auto fill = slider.findColour(juce::Slider::rotarySliderFillColourId).withMultipliedAlpha(enabled ? 1.0f : 0.4f);

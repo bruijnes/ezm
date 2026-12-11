@@ -83,7 +83,9 @@ void CameraPreview::refresh()
     if (!query_) return;
     auto next = query_();
     const auto area = videoArea();
-    const float scale = juce::Component::getApproximateScaleFactorForComponent(this);
+    // Physical pixels: the monitor's scale (e.g. 1.5 at 150 %) times any transforms.
+    float scale = juce::Component::getApproximateScaleFactorForComponent(this);
+    if (auto* peer = getPeer()) scale *= static_cast<float>(peer->getPlatformScaleFactor());
     const int w = juce::jmax(1, juce::roundToInt(static_cast<float>(area.getWidth()) * scale));
     const int h = juce::jmax(1, juce::roundToInt(static_cast<float>(area.getHeight()) * scale));
     const bool idle = next.on && !next.frame.isValid();
@@ -106,12 +108,19 @@ void CameraPreview::refresh()
 
 void CameraPreview::updateTimer()
 {
-    if (isShowing()) {
+    // Runs while visible in a window; the ticks skip the work while it is not on screen
+    // (e.g. minimised, which changes no visibility here).
+    if (isVisible() && getParentComponent() != nullptr) {
         if (!isTimerRunning()) startTimerHz(kRateHz);
-        refresh();
+        timerCallback();
     } else {
         stopTimer();
     }
+}
+
+void CameraPreview::timerCallback()
+{
+    if (isShowing() && !getBounds().isEmpty()) refresh();
 }
 
 void CameraPreview::visibilityChanged() { updateTimer(); }

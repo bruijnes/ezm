@@ -88,6 +88,8 @@ public:
     // Removes the camera and the installation (UAC prompt).
     void uninstall(std::function<void(const juce::String&)> done);
     bool busy() const noexcept { return busy_; }
+    // Why the last enable / install / uninstall failed (empty: it did not).
+    const juce::String& lastError() const noexcept { return lastError_; }
 
     const juce::File& image() const noexcept { return imageFile_; }
     // An empty file clears the image (the camera shows its idle frame). Returns an error

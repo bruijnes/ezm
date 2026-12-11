@@ -47,7 +47,7 @@ public:
     void mouseDown(const juce::MouseEvent&) override;
 
 private:
-    void timerCallback() override { refresh(); }
+    void timerCallback() override;
     void updateTimer();
     juce::Rectangle<int> videoArea() const;
     juce::Rectangle<int> closeArea() const;

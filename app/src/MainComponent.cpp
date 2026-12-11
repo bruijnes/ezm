@@ -46,6 +46,7 @@ CameraPreviewState previewState(const CameraOutput& camera)
     else
         state.label = image ? juce::String("Image") : "Idle frame" + dot + "no image";
     if (camera.busy()) state.label = "Setting up...";
+    else if (camera.lastError().isNotEmpty()) state.label = "Error: " + camera.lastError(); // (not describe(): it reads the registry)
     return state;
 }
 
@@ -352,8 +353,9 @@ public:
         fx_.setTooltip("VST3 inserts");
         fx_.onClick = [this] { showInsertMenu(); };
         addAndMakeVisible(fx_);
-        meter_.setNumChannels(graph.node(id)->numChannels > 1 ? 2 : 1);
-        meter_.setTooltip("Level after the fader (click to clear the clip light)");
+        // L and R: after pan a strip is stereo, also for a mono input.
+        meter_.setNumChannels(2);
+        meter_.setTooltip("Level after fader and pan (click to clear the clip lights)");
         addAndMakeVisible(meter_);
         syncFromState();
     }
@@ -405,7 +407,7 @@ public:
         auto buttons = r.removeFromBottom(26);
         mute_.setBounds(buttons.removeFromLeft(buttons.getWidth() / 2).reduced(2));
         solo_.setBounds(buttons.reduced(2));
-        meter_.setBounds(r.removeFromRight(meter_.numChannels() > 1 ? 13 : 8).withTrimmedBottom(20));
+        meter_.setBounds(r.removeFromRight(13).withTrimmedBottom(20));
         fader_.setBounds(r);
     }
 
@@ -1062,12 +1064,18 @@ void MainComponent::resized()
     r.reduce(6, 6);
     // The camera preview: a column of its own at the right, so that it takes no height
     // from the faders (the channel strips scroll sideways). Smaller in narrow windows.
+    // Left out (size 0) when it would leave less than two channel strips next to the outputs.
+    constexpr int kStripWidth = 96;
     if (preview_.isVisible()) {
         const int width = getWidth() >= 900 ? CameraPreview::kPreferredWidth : 160;
-        auto column = r.removeFromRight(width + 8).withTrimmedLeft(8);
-        preview_.setBounds(column.withHeight(CameraPreview::heightForWidth(width)).withY(column.getY() + 2));
+        const int outputsWidth = static_cast<int>(outputs_.size()) * (kStripWidth + 10) + 8;
+        if (r.getWidth() - (width + 8) - outputsWidth >= 2 * kStripWidth) {
+            auto column = r.removeFromRight(width + 8).withTrimmedLeft(8);
+            preview_.setBounds(column.withHeight(CameraPreview::heightForWidth(width)).withY(column.getY() + 2));
+        } else {
+            preview_.setBounds({});
+        }
     }
-    constexpr int kStripWidth = 96;
     for (auto it = outputs_.rbegin(); it != outputs_.rend(); ++it)
         (*it)->setBounds(r.removeFromRight(kStripWidth + 10).withTrimmedBottom(viewport_.getScrollBarThickness()));
     r.removeFromRight(8);
