@@ -314,6 +314,9 @@ int runRegisterHelper(bool install)
     cleanOldLocation(ignored);
 
     if (!install) {
+        // The camera of the account this runs as (the uninstaller's: normally the person's;
+        // EZM's own menu removes it before elevating). Harmless when there is none.
+        if (registeredDllPath().isNotEmpty()) withCamera(true);
         RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidKey.toWideCharPointer());
         RegDeleteTreeW(HKEY_LOCAL_MACHINE, EZM_CAMERA_REGISTRY_KEY);
         deleteOrSchedule(dll);

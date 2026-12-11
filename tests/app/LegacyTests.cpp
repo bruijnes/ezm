@@ -106,7 +106,7 @@ TEST_CASE("legacy: folders of plugin paths in a settings text")
     juce::StringArray names;
     for (const auto& f : folders) names.add(f.getFullPathName());
     CHECK(names.contains("C:\\Users\\x\\EZM-test"));
-    CHECK(names.contains("D:\\"));
+    CHECK(names.contains(juce::File("D:\\").getFullPathName())); // JUCE's spelling of a drive root
     CHECK(names.contains("C:\\Program Files\\Common Files\\VST3"));
     CHECK(folders.size() == 3);
 #else
