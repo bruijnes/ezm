@@ -20,6 +20,7 @@ public:
     bool isRecording() const noexcept { return recording_.load(); }
     double seconds() const noexcept;
     juce::File folder() const;
+    static juce::File defaultFolder(); // Documents\EZM\Recordings
     const juce::File& lastInputsFile() const noexcept { return inputsFile_; }
 
     // Audio thread.

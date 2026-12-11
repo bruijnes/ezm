@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Deep Media
 #include "PluginInsert.h"
 
+#include "InstallInfo.h"
+
 namespace {
 
 class EditorWindow final : public juce::DocumentWindow
@@ -88,6 +90,43 @@ void PluginInsert::showEditor()
     if (editorWindow_ == nullptr) editorWindow_ = std::make_unique<EditorWindow>(*plugin_);
     editorWindow_->setVisible(true);
     editorWindow_->toFront(true);
+}
+
+juce::File locatePlugin(const juce::String& savedPath, const juce::Array<juce::File>& folders)
+{
+    if (!juce::File::isAbsolutePath(savedPath)) return {};
+    const juce::File saved(savedPath);
+    if (saved.exists()) return saved;
+    // The file name of a Windows path, also where '\' is not the separator (tests).
+    const auto name = savedPath.fromLastOccurrenceOf("\\", false, false).fromLastOccurrenceOf("/", false, false);
+    if (name.isEmpty()) return saved;
+    for (const auto& folder : folders) {
+        if (const auto direct = folder.getChildFile(name); direct.exists()) return direct;
+    }
+    for (const auto& folder : folders) {
+        if (!folder.isDirectory()) continue;
+        for (const auto& sub : folder.findChildFiles(juce::File::findDirectories, false, "*"))
+            if (const auto nested = sub.getChildFile(name); nested.exists()) return nested;
+    }
+    return saved;
+}
+
+juce::Array<juce::File> standardPluginFolders()
+{
+    juce::Array<juce::File> folders;
+    auto add = [&folders](const juce::File& f) {
+        for (const auto& existing : folders)
+            if (existing.getFullPathName().equalsIgnoreCase(f.getFullPathName())) return;
+        folders.add(f);
+    };
+    add(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory());
+    add(InstallInfo::vst3Directory()); // the registered VST3Dir, else %CommonProgramFiles%\VST3
+#if JUCE_WINDOWS
+    add(juce::File(juce::SystemStats::getEnvironmentVariable("CommonProgramW6432", "C:\\Program Files\\Common Files"))
+            .getChildFile("VST3"));
+    add(juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("Programs\\Common\\VST3"));
+#endif
+    return folders;
 }
 
 PluginHost::PluginHost()

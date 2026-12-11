@@ -100,7 +100,7 @@ protected:
 inline HRESULT ksNotFound() noexcept { return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND); }
 
 // Optional tracing to OutputDebugString (DebugView), enabled by the registry value
-// HKLM\SOFTWARE\EZM\Camera\Trace = 1. Off: nothing is formatted.
+// HKLM\SOFTWARE\Deep Media\EZM\Camera, string value TraceFile. Off: nothing is formatted.
 void trace(const wchar_t* format, ...) noexcept;
 
 } // namespace ezmcam

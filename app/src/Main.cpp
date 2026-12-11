@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Deep Media
 #include "BuildInfo.h"
+#include "DebugRecorder.h"
+#include "Legacy.h"
 #include "MainComponent.h"
 #include "RealtimeProcess.h"
 #include "Updater.h"
@@ -20,7 +22,8 @@ public:
     {
         const auto params = getCommandLineParameters();
         return params.contains(kVirtualCountFlag) || params.contains(kMicCountFlag) || params.contains(Updater::kApplyFlag)
-               || params.contains(VirtualCamera::kRegisterFlag) || params.contains(VirtualCamera::kUnregisterFlag);
+               || params.contains(Updater::kInstallFlag) || params.contains(VirtualCamera::kRegisterFlag)
+               || params.contains(VirtualCamera::kUnregisterFlag) || params.contains(Legacy::kRemoveFlag);
     }
 
     void initialise(const juce::String& commandLine) override
@@ -42,6 +45,23 @@ public:
             quit();
             return;
         }
+        // The installer's cleanup of versions before it (Legacy.h), elevated.
+        if (args.contains(Legacy::kRemoveFlag)) {
+            setApplicationReturnValue(Legacy::runRemoveLegacy([] { return VirtualCamera::removeOldInstallation(); }));
+            quit();
+            return;
+        }
+        // Reload of an installed EZM: the elevated step (Updater.h). Takes no paths.
+        if (args.contains(Updater::kInstallFlag)) {
+            setApplicationReturnValue(Updater::runInstallUpdate([](const juce::StringArray& installed) {
+                // A new EZMCamera.dll: update the registered copy too (only when the camera is installed).
+                if (installed.contains("EZMCamera.dll")
+                    && VirtualCamera::installation() == VirtualCamera::Installation::Outdated)
+                    VirtualCamera::runRegisterHelper(true);
+            }));
+            quit();
+            return;
+        }
         if (getCommandLineParameters().contains(Updater::kApplyFlag)) { // no window, no audio
             setApplicationReturnValue(Updater::runUpdater(getCommandLineParameterArray()));
             quit();
@@ -54,6 +74,8 @@ public:
             return;
         }
         Updater::cleanUpAfterReload();
+        // Settings of versions before the installer: %APPDATA%\EZM -> %APPDATA%\Deep Media\EZM.
+        Legacy::moveSettingsFolder(Legacy::oldUserSettingsFolder(), Legacy::userSettingsFolder());
         RealtimeProcess::enable(); // no ticks when the window is hidden or minimised
         window_ = std::make_unique<MainWindow>();
     }
@@ -79,6 +101,12 @@ private:
             if (!restoreWindowStateFromString(settings().getValue(kWindowStateKey)))
                 centreWithSize(getWidth(), getHeight());
             setVisible(true);
+
+            // For the installer's cleanup of old portable copies (Legacy.h).
+            Legacy::rememberExeFolder(settings());
+            // Recordings of earlier versions (<system drive>\EZM-Recordings) to the current folder.
+            if (const auto moved = Legacy::moveOldRecordings(DebugRecorder::defaultFolder()); moved.isNotEmpty())
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Recordings moved", moved);
         }
 
         ~MainWindow() override

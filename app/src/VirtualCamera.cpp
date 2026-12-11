@@ -72,6 +72,12 @@ juce::File installDir()
     return juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory).getChildFile(juce::String(EZM_CAMERA_INSTALL_SUBDIR));
 }
 
+juce::File oldInstallDir()
+{
+    return juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory)
+        .getChildFile(juce::String(EZM_CAMERA_OLD_INSTALL_SUBDIR));
+}
+
 } // namespace
 
 namespace VirtualCamera {
@@ -231,6 +237,59 @@ void deleteOrSchedule(const juce::File& file)
         MoveFileExW(file.getFullPathName().toWideCharPointer(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
+// Removes a folder now when it is empty, else at the next reboot (after the files that
+// were scheduled before it: Windows runs those in order).
+void removeFolderNowOrAtReboot(const juce::File& dir)
+{
+    if (!dir.isDirectory() || dir.deleteFile()) return;
+    MoveFileExW(dir.getFullPathName().toWideCharPointer(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
+// Versions before the installer: the DLL in %ProgramFiles%\EZM\Camera and the camera's
+// settings in HKLM\SOFTWARE\EZM\Camera. Moves the settings to EZM_CAMERA_REGISTRY_KEY and
+// removes the old files (a DLL the Frame Server still has loaded at the next reboot),
+// %ProgramFiles%\EZM when that is empty, and HKLM\SOFTWARE\EZM. Elevated only.
+void cleanOldLocation(juce::StringArray& lines)
+{
+    HKEY old = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, EZM_CAMERA_OLD_REGISTRY_KEY, 0, KEY_READ, &old) == ERROR_SUCCESS) {
+        HKEY moved = nullptr;
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, EZM_CAMERA_REGISTRY_KEY, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &moved,
+                            nullptr)
+            == ERROR_SUCCESS) {
+            RegCopyTreeW(old, nullptr, moved);
+            RegCloseKey(moved);
+        }
+        RegCloseKey(old);
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, EZM_CAMERA_OLD_REGISTRY_KEY);
+        lines.add("Moved HKLM\\SOFTWARE\\EZM\\Camera to HKLM\\SOFTWARE\\Deep Media\\EZM\\Camera");
+    }
+    // HKLM\SOFTWARE\EZM only held the camera's key: remove it when nothing else is in it.
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, EZM_CAMERA_OLD_REGISTRY_PARENT, 0, KEY_READ, &old) == ERROR_SUCCESS) {
+        DWORD subkeys = 0, values = 0;
+        const bool empty = RegQueryInfoKeyW(old, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr,
+                                            nullptr, nullptr, nullptr)
+                               == ERROR_SUCCESS
+                           && subkeys == 0 && values == 0;
+        RegCloseKey(old);
+        if (empty && RegDeleteKeyW(HKEY_LOCAL_MACHINE, EZM_CAMERA_OLD_REGISTRY_PARENT) == ERROR_SUCCESS)
+            lines.add("Removed HKLM\\SOFTWARE\\EZM");
+        else if (!empty)
+            lines.add("Kept HKLM\\SOFTWARE\\EZM: it holds more than the camera's settings");
+    }
+
+    const auto dir = oldInstallDir();
+    if (dir.isDirectory()) {
+        for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*")) deleteOrSchedule(f);
+        removeFolderNowOrAtReboot(dir);
+        const auto parent = dir.getParentDirectory(); // %ProgramFiles%\EZM: removed only when nothing else is in it
+        const int others = parent.getNumberOfChildFiles(juce::File::findFilesAndDirectories) - (dir.exists() ? 1 : 0);
+        if (others == 0) removeFolderNowOrAtReboot(parent);
+        lines.add(dir.exists() ? "Old camera folder " + dir.getFullPathName() + " is in use: removed at the next restart"
+                               : "Removed the old camera folder " + dir.getFullPathName());
+    }
+}
+
 } // namespace
 
 Installation installation()
@@ -251,11 +310,17 @@ int runRegisterHelper(bool install)
     // Copies parked by an earlier update, released by now (or after the reboot).
     for (const auto& old : dir.findChildFiles(juce::File::findFiles, false, "*.old")) old.deleteFile();
 
+    juce::StringArray ignored;
+    cleanOldLocation(ignored);
+
     if (!install) {
         RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidKey.toWideCharPointer());
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, EZM_CAMERA_REGISTRY_KEY);
         deleteOrSchedule(dll);
-        dir.deleteFile(); // only when empty
+        // Only when empty: with the installer's default folder, Camera's parents are EZM's install folder.
+        dir.deleteFile();
         dir.getParentDirectory().deleteFile();
+        dir.getParentDirectory().getParentDirectory().deleteFile();
         return 0;
     }
 
@@ -295,6 +360,21 @@ int runRegisterHelper(bool install)
     return ok ? 0 : 5;
 }
 
+juce::StringArray removeOldInstallation()
+{
+    juce::StringArray lines;
+    const auto registered = registeredDllPath();
+    const auto old = oldInstallDir().getFullPathName() + "\\";
+    cleanOldLocation(lines);
+    if (registered.startsWithIgnoreCase(old)) {
+        // Registered from the old folder: register from the new one.
+        const int code = runRegisterHelper(true);
+        lines.add(code == 0 ? "EZM Camera now registered from " + installDir().getFullPathName()
+                            : "Could not register EZM Camera from its new folder: " + describeHelperExitCode(code));
+    }
+    return lines;
+}
+
 #else // not Windows: no camera
 
 namespace {
@@ -306,6 +386,7 @@ std::uint64_t wallClock() { return static_cast<std::uint64_t>(juce::Time::curren
 
 Installation installation() { return Installation::Unsupported; }
 int runRegisterHelper(bool) { return 2; }
+juce::StringArray removeOldInstallation() { return {}; }
 
 #endif
 

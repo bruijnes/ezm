@@ -70,6 +70,25 @@ if(WIN32)
     target_link_libraries(ezm-virtual-probe PRIVATE ezm_core)
     add_executable(ezm-virtual-mic-probe tools/virtual-mic-probe/VirtualMicProbe.cpp)
     target_link_libraries(ezm-virtual-mic-probe PRIVATE ezm_core)
+    # The installer's driver step (installer/ezm.nsi): creates the device, installs/removes the package.
+    add_executable(ezm-driver-install tools/driver-install/DriverInstall.cpp)
+    target_compile_definitions(ezm-driver-install PRIVATE UNICODE _UNICODE)
+    if(MSVC)
+        set_property(TARGET ezm-driver-install PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+endif()
+
+# Windows installer (NSIS): see installer/README.md. `cmake --build . --target installer`
+# runs installer/build-installer.sh where makensis and bash are available.
+find_program(EZM_MAKENSIS makensis)
+find_program(EZM_BASH bash)
+if(EZM_BUILD_APP AND EZM_MAKENSIS AND EZM_BASH)
+    add_custom_target(installer
+        COMMAND ${EZM_BASH} ${PROJECT_SOURCE_DIR}/installer/build-installer.sh --build-dir ${CMAKE_BINARY_DIR}
+                --config $<CONFIG> --out ${CMAKE_BINARY_DIR}/installer
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        COMMENT "Building the EZM installer (NSIS)"
+        VERBATIM)
 endif()
 
 # "EZM Camera" (Windows 11 virtual camera): the media source DLL and its probe tool.

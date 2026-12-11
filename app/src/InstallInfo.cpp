@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Deep Media
+#include "InstallInfo.h"
+
+namespace InstallInfo {
+
+juce::String registryValue(const juce::String& name)
+{
+#if JUCE_WINDOWS
+    return juce::WindowsRegistry::getValue(juce::String(kRegistryKey) + name, {}, juce::WindowsRegistry::WoW64_64bit);
+#else
+    juce::ignoreUnused(name);
+    return {};
+#endif
+}
+
+juce::File registeredInstallDir()
+{
+    const auto dir = registryValue("InstallDir").trim();
+    if (dir.isEmpty() || !juce::File::isAbsolutePath(dir)) return {};
+    return juce::File(dir);
+}
+
+bool isRegisteredInstall(const juce::File& exeDir)
+{
+    const auto registered = registeredInstallDir();
+    return registered != juce::File()
+        && registered.getFullPathName().equalsIgnoreCase(exeDir.getFullPathName());
+}
+
+juce::File vst3Directory()
+{
+    const auto dir = registryValue("VST3Dir").trim();
+    if (dir.isNotEmpty() && juce::File::isAbsolutePath(dir)) return juce::File(dir);
+#if JUCE_WINDOWS
+    const auto common = juce::SystemStats::getEnvironmentVariable("CommonProgramW6432", {}).isNotEmpty()
+                            ? juce::SystemStats::getEnvironmentVariable("CommonProgramW6432", {})
+                            : juce::SystemStats::getEnvironmentVariable("CommonProgramFiles", "C:\\Program Files\\Common Files");
+    return juce::File(common).getChildFile("VST3");
+#else
+    return juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".vst3");
+#endif
+}
+
+juce::File userDataDirectory()
+{
+#if JUCE_WINDOWS
+    return juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile(kUserDataSubfolder);
+#else
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Deep Media/EZM");
+#endif
+}
+
+bool canWriteTo(const juce::File& dir)
+{
+    if (!dir.isDirectory()) return false;
+    const auto probe = dir.getNonexistentChildFile(".ezm-write-probe", ".tmp", false);
+    if (!probe.create().wasOk()) return false;
+    probe.deleteFile();
+    return true;
+}
+
+} // namespace InstallInfo

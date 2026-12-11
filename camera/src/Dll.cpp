@@ -22,12 +22,12 @@ namespace {
 HMODULE g_module = nullptr;
 std::atomic<long> g_locks{ 0 };
 
-// Trace file: HKLM\SOFTWARE\EZM\Camera, string value TraceFile (absent: no tracing).
+// Trace file: HKLM\SOFTWARE\Deep Media\EZM\Camera, string value TraceFile (absent: no tracing).
 std::wstring traceFile()
 {
     wchar_t path[MAX_PATH] = {};
     DWORD size = sizeof path;
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\EZM\\Camera", L"TraceFile", RRF_RT_REG_SZ, nullptr, path, &size)
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, EZM_CAMERA_REGISTRY_KEY, L"TraceFile", RRF_RT_REG_SZ, nullptr, path, &size)
         != ERROR_SUCCESS)
         return {};
     return path;

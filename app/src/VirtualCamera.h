@@ -17,8 +17,10 @@
 //
 // Admin is needed once: the DLL's COM class must be registered machine-wide, so EZM runs
 // itself elevated with kRegisterFlag (as it does for the audio driver). That copies the
-// DLL from next to EZM.exe to %ProgramFiles%\EZM\Camera (the Frame Server services load
-// it from there) and registers it under HKLM. Creating the camera needs no admin: EZM
+// DLL from next to EZM.exe to "%ProgramFiles%\Deep Media\EZM\Camera" (the Frame Server
+// services load it from there; with the installer's default folder that is
+// <install dir>\Camera) and registers it under HKLM. The installer runs the same
+// registration. Creating the camera needs no admin: EZM
 // creates it for the signed-in user with a system lifetime, so it stays in the apps'
 // camera lists (also across EZM restarts and reboots; without EZM it shows a dark idle
 // frame) until it is disabled here.
@@ -29,6 +31,11 @@ inline constexpr const char* kUnregisterFlag = "--ezm-unregister-camera";
 
 // The elevated side, run from main() for those flags. Returns a process exit code.
 int runRegisterHelper(bool install);
+
+// Elevated (the installer's cleanup, Legacy.h): moves a registration from the location
+// of versions before the installer (%ProgramFiles%\EZM\Camera, HKLM\SOFTWARE\EZM) to the
+// current one and removes the old files and keys. One line per action.
+juce::StringArray removeOldInstallation();
 
 // What the camera shows.
 enum class Source

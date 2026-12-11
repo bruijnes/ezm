@@ -31,6 +31,8 @@ target_sources(EZM PRIVATE
     src/Session.cpp
     src/SurfaceLink.cpp
     src/Updater.cpp
+    src/InstallInfo.cpp
+    src/Legacy.cpp
     src/VirtualDevices.cpp
     src/VirtualCamera.cpp
     src/BrowserVideo.cpp
@@ -84,9 +86,12 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/ChannelActivityTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/SessionTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/UpdaterTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/LegacyTests.cpp
     src/Session.cpp
     src/PluginInsert.cpp
-    src/Updater.cpp)
+    src/Updater.cpp
+    src/InstallInfo.cpp
+    src/Legacy.cpp)
 target_include_directories(ezm_app_tests PRIVATE src)
 target_compile_definitions(ezm_app_tests PRIVATE
     JUCE_WEB_BROWSER=0

@@ -6,8 +6,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// Top-bar button that restarts EZM, installing a staged build (update\ next to EZM.exe)
-// if there is one. Lights up while such a build is waiting. `onReload` runs after the
+// Top-bar button that restarts EZM, installing a staged build (Updater.h: update\ next to
+// EZM.exe, or per user for an installed EZM) if there is one. Lights up while such a build is waiting. `onReload` runs after the
 // person confirmed; it saves, starts the updater and quits.
 class ReloadButton final : public juce::TextButton, private juce::Timer
 {
@@ -27,13 +27,13 @@ private:
 
     void refresh()
     {
-        const bool pending = Updater::hasPendingUpdate(Updater::installDirectory());
+        const bool pending = Updater::hasPendingUpdate(Updater::currentLayout());
         if (initialised_ && pending == pending_) return;
         initialised_ = true;
         pending_ = pending;
         setToggleState(pending, juce::dontSendNotification);
         setButtonText(pending ? "Reload (update)" : "Reload");
-        const auto staging = Updater::stagingDirectory(Updater::installDirectory()).getFullPathName();
+        const auto staging = Updater::currentLayout().stagingDir.getFullPathName();
         setTooltip(pending ? "A new build is waiting in " + staging
                                  + ".\nReload installs it and restarts EZM. The mix, routing and plugins with their "
                                    "settings are saved and come back as they are. Audio stops for a few seconds."
@@ -46,7 +46,10 @@ private:
     {
         refresh();
         const auto question = pending_ ? juce::String("Install the new build and restart EZM?")
-                                   : juce::String("Restart EZM?");
+                                             + (Updater::currentLayout().installed
+                                                    ? "\nWindows asks for administrator permission to install it."
+                                                    : "")
+                                       : juce::String("Restart EZM?");
         juce::AlertWindow::showOkCancelBox(
             juce::MessageBoxIconType::QuestionIcon, "Reload",
             question + "\n\nAudio stops for a few seconds. The session is saved and restored.", "Reload", "Cancel", this,

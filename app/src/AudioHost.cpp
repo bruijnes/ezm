@@ -2,23 +2,15 @@
 // Copyright (C) 2026 Deep Media
 #include "AudioHost.h"
 
+#include "Legacy.h"
+
 namespace {
 
 constexpr int kMaxChannels = 256; // open every channel the device offers
 
-juce::PropertiesFile::Options settingsOptions()
-{
-    juce::PropertiesFile::Options o;
-    o.applicationName = "EZM";
-    o.folderName = "EZM";
-    o.filenameSuffix = ".settings";
-    o.osxLibrarySubFolder = "Application Support";
-    return o;
-}
-
 } // namespace
 
-AudioHost::AudioHost() : settings_(std::make_unique<juce::PropertiesFile>(settingsOptions()))
+AudioHost::AudioHost() : settings_(std::make_unique<juce::PropertiesFile>(Legacy::settingsOptions()))
 {
     bridgeNames_ = juce::StringArray::fromLines(settings_->getValue("bridges"));
     bridgeNames_.removeEmptyStrings();
@@ -129,11 +121,13 @@ void AudioHost::timerCallback()
 juce::StringArray AudioHost::instantiatePlugins(double sampleRate, int blockSize)
 {
     juce::StringArray failed;
+    const auto folders = standardPluginFolders();
     for (auto& strip : session_.strips()) {
         std::vector<Session::Strip::PluginRef> missing;
         for (const auto& ref : strip.pluginRefs) {
             juce::String error;
-            auto insert = plugins_.load(juce::File(ref.path), sampleRate, blockSize, error);
+            // A path that moved (e.g. to the VST3 folder) is found by name; the session saves the new path.
+            auto insert = plugins_.load(locatePlugin(ref.path, folders), sampleRate, blockSize, error);
             if (insert == nullptr) {
                 failed.add(juce::File(ref.path).getFileNameWithoutExtension() + " (" + strip.key + ")");
                 missing.push_back(ref);

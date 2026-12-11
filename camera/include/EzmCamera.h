@@ -14,5 +14,15 @@
 // The DLL's file name, next to EZM.exe in a build, and where the elevated registration
 // copies it: a folder only administrators can write to, because the Frame Server
 // services (Local Service, Local System) load it.
+// With the installer's default folder this is <install dir>\Camera.
 #define EZM_CAMERA_DLL_NAME L"EZMCamera.dll"
-#define EZM_CAMERA_INSTALL_SUBDIR L"EZM\\Camera" // under %ProgramFiles%
+#define EZM_CAMERA_INSTALL_SUBDIR L"Deep Media\\EZM\\Camera" // under %ProgramFiles%
+
+// Machine-wide settings of the camera (HKLM, 64-bit view), e.g. the string value TraceFile.
+#define EZM_CAMERA_REGISTRY_KEY L"SOFTWARE\\Deep Media\\EZM\\Camera"
+
+// Where versions before the installer put the DLL and its settings; moved and removed by
+// the elevated registration (VirtualCamera::removeOldInstallation).
+#define EZM_CAMERA_OLD_INSTALL_SUBDIR L"EZM\\Camera" // under %ProgramFiles%
+#define EZM_CAMERA_OLD_REGISTRY_KEY L"SOFTWARE\\EZM\\Camera"
+#define EZM_CAMERA_OLD_REGISTRY_PARENT L"SOFTWARE\\EZM"

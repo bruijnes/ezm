@@ -113,3 +113,109 @@ TEST_CASE("updater: a start hands a staged set over once")
     write(s.staged("EZM.exe"), "next exe");
     CHECK(Updater::claimUpdateAtStart(s.dir));
 }
+
+namespace {
+
+// An installed copy: program folder, VST3 folder and the person's folder apart.
+struct ScratchInstalled
+{
+    juce::File root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                          .getNonexistentChildFile("ezm installed test", "", false);
+    Updater::Layout layout = Updater::installedLayout(root.getChildFile("Program Files/Deep Media/EZM"),
+                                                      root.getChildFile("LocalAppData/Deep Media/EZM"),
+                                                      root.getChildFile("Common Files/VST3"));
+    ScratchInstalled()
+    {
+        layout.installDir.createDirectory();
+        layout.vst3Dir.createDirectory();
+        layout.stagingDir.createDirectory();
+    }
+    ~ScratchInstalled() { root.deleteRecursively(); }
+};
+
+} // namespace
+
+TEST_CASE("updater: installed copy stages per user and installs plugins into the VST3 folder")
+{
+    ScratchInstalled s;
+    const auto& l = s.layout;
+    CHECK(l.installed);
+    CHECK(l.targetFor("EZM.exe") == l.installDir.getChildFile("EZM.exe"));
+    CHECK(l.targetFor("EZM Voice Strip.vst3") == l.vst3Dir.getChildFile("EZM Voice Strip.vst3"));
+
+    write(l.installDir.getChildFile("EZM.exe"), "old exe");
+    write(l.vst3Dir.getChildFile(kBundleDll), "old dll");
+    write(l.stagingDir.getChildFile("EZM.exe"), "new exe, rebuilt");
+    write(l.stagingDir.getChildFile(kBundleDll), "new dll, rebuilt");
+    write(l.stagingDir.getChildFile("evil.dll"), "not EZM's");                       // never installed
+    write(l.stagingDir.getChildFile("Other Plugin.vst3/Contents/x.vst3"), "foreign"); // not EZM's bundle
+    CHECK(Updater::hasPendingUpdate(l));
+
+    const auto result = Updater::applyStagedUpdate(l, [](const juce::String&) {}, 0);
+    CHECK(result.failed.isEmpty());
+    CHECK(result.replaced == 2);
+    CHECK(result.installed.contains("EZM.exe"));
+    CHECK(l.installDir.getChildFile("EZM.exe").loadFileAsString() == "new exe, rebuilt");
+    CHECK(l.installDir.getChildFile(Updater::kPreviousExe).loadFileAsString() == "old exe");
+    CHECK(l.vst3Dir.getChildFile(kBundleDll).loadFileAsString() == "new dll, rebuilt");
+    CHECK(!l.installDir.getChildFile("evil.dll").exists());
+    CHECK(!l.installDir.getChildFile("Other Plugin.vst3").exists());
+    CHECK(!l.vst3Dir.getChildFile("Other Plugin.vst3").exists());
+    // Copied, not moved: the elevated step leaves the person's folder alone ...
+    CHECK(l.stagingDir.getChildFile("EZM.exe").existsAsFile());
+    CHECK(!Updater::hasPendingUpdate(l)); // ... with the same size and time as installed
+    // ... and the non-elevated side removes what was installed.
+    Updater::removeInstalledFromStaging(l, [](const juce::String&) {});
+    CHECK(!l.stagingDir.getChildFile("EZM.exe").exists());
+    CHECK(!l.stagingDir.getChildFile("EZM Arena Voice.vst3").exists());
+    CHECK(l.stagingDir.getChildFile("evil.dll").existsAsFile()); // not ours: not touched
+}
+
+TEST_CASE("updater: installed copy keeps its start-attempt record in the person's folder")
+{
+    ScratchInstalled s;
+    const auto& l = s.layout;
+    write(l.installDir.getChildFile("EZM.exe"), "old exe");
+    write(l.stagingDir.getChildFile("EZM.exe"), "new exe, rebuilt");
+    CHECK(Updater::claimUpdateAtStart(l));
+    CHECK(l.stateDir.getChildFile(Updater::kStartAttemptFile).existsAsFile());
+    CHECK(!l.installDir.getChildFile(Updater::kStartAttemptFile).exists());
+    CHECK(!Updater::claimUpdateAtStart(l));
+}
+
+TEST_CASE("updater: only EZM's own entries are installable")
+{
+    ScratchInstalled s;
+    const auto dir = s.layout.stagingDir;
+    write(dir.getChildFile("EZM.exe"), "x");
+    write(dir.getChildFile("EZMCamera.dll"), "x");
+    write(dir.getChildFile("browser-extension/manifest.json"), "x");
+    write(dir.getChildFile("EZM Voice Strip.vst3/Contents/a"), "x");
+    write(dir.getChildFile("version.dll"), "x");
+    write(dir.getChildFile("EZM.vst3"), "a file, not a bundle");
+    CHECK(Updater::isInstallableEntry(dir.getChildFile("EZM.exe")));
+    CHECK(Updater::isInstallableEntry(dir.getChildFile("EZMCamera.dll")));
+    CHECK(Updater::isInstallableEntry(dir.getChildFile("browser-extension")));
+    CHECK(Updater::isInstallableEntry(dir.getChildFile("EZM Voice Strip.vst3")));
+    CHECK(!Updater::isInstallableEntry(dir.getChildFile("version.dll")));
+    CHECK(!Updater::isInstallableEntry(dir.getChildFile("EZM.vst3")));
+}
+
+#if JUCE_WINDOWS
+TEST_CASE("updater: installed copy refuses a staging folder that is a junction")
+{
+    ScratchInstalled s;
+    const auto& l = s.layout;
+    const auto elsewhere = s.root.getChildFile("elsewhere");
+    write(elsewhere.getChildFile("EZM.exe"), "planted");
+    write(l.installDir.getChildFile("EZM.exe"), "old exe");
+    l.stagingDir.deleteRecursively();
+    const auto cmd = "cmd /c mklink /J \"" + l.stagingDir.getFullPathName() + "\" \"" + elsewhere.getFullPathName() + "\"";
+    juce::ChildProcess p;
+    if (!p.start(cmd) || (p.waitForProcessToFinish(10000), !l.stagingDir.isDirectory())) return; // no mklink: skip
+    const auto result = Updater::applyStagedUpdate(l, [](const juce::String&) {}, 0);
+    CHECK(result.replaced == 0);
+    CHECK(l.installDir.getChildFile("EZM.exe").loadFileAsString() == "old exe");
+    l.stagingDir.deleteFile(); // the junction only
+}
+#endif

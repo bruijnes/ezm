@@ -33,6 +33,17 @@ private:
     juce::String filePath_;
 };
 
+// Sessions keep a plugin by its absolute path. When that path no longer exists (EZM was
+// moved, e.g. from a copied build to Program Files with its plugins in the standard VST3
+// folder), the bundle with the same file name in `folders` (or one subfolder deep, as
+// vendors use) is taken. Returns the saved path when it exists, else the first match, else
+// the saved path (which then fails to load and is kept in the session as missing).
+juce::File locatePlugin(const juce::String& savedPath, const juce::Array<juce::File>& folders);
+
+// Where locatePlugin looks: next to EZM.exe, the installer's VST3 folder, the standard
+// "%CommonProgramFiles%\VST3" and the per-user "%LOCALAPPDATA%\Programs\Common\VST3".
+juce::Array<juce::File> standardPluginFolders();
+
 // Finds and instantiates plugins. Message thread only.
 class PluginHost
 {

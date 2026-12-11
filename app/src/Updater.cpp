@@ -2,11 +2,14 @@
 // Copyright (C) 2026 Deep Media
 #include "Updater.h"
 
+#include "InstallInfo.h"
+
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <csignal>
 #include <unistd.h>
@@ -16,10 +19,15 @@ namespace Updater {
 namespace {
 
 constexpr const char* kExeName = "EZM.exe";
+constexpr const char* kCameraDll = "EZMCamera.dll";
+constexpr const char* kBrowserExtension = "browser-extension";
 constexpr const char* kAsideSuffix = ".reload-old";
 constexpr const char* kHelperPrefix = "ezm-reload-"; // no "update"/"setup" in the name: no installer heuristics
 constexpr int kExitWaitMs = 60000;                    // EZM saves and releases its plugins before it exits
+constexpr int kElevatedWaitMs = 10 * 60 * 1000;       // the UAC prompt waits for the person
 constexpr juce::int64 kMaxLogBytes = 1024 * 1024;
+
+using Log = std::function<void(const juce::String&)>;
 
 int currentProcessId()
 {
@@ -90,17 +98,156 @@ bool differs(const juce::File& staged, const juce::File& installed)
     return false;
 }
 
-std::vector<juce::File> stagedEntries(const juce::File& staging)
+std::vector<juce::File> stagedEntries(const Layout& layout)
 {
     std::vector<juce::File> list;
-    if (!staging.isDirectory()) return list;
-    for (const auto& f : staging.findChildFiles(juce::File::findFilesAndDirectories, false, "*"))
-        if (!f.getFileName().endsWith(kAsideSuffix)) list.push_back(f);
+    if (!layout.stagingDir.isDirectory()) return list;
+    for (const auto& f : layout.stagingDir.findChildFiles(juce::File::findFilesAndDirectories, false, "*")) {
+        if (f.getFileName().endsWith(kAsideSuffix)) continue;
+        if (layout.installed && !isInstallableEntry(f)) continue; // not EZM's own: never installed
+        list.push_back(f);
+    }
     return list;
 }
 
-// One attempt: the installed entry goes aside, the staged one takes its place.
-bool tryReplace(const juce::File& staged, const juce::File& target, const juce::File& aside, juce::String& error)
+#if JUCE_WINDOWS
+// The path a handle really refers to ("\\?\C:\..."), links and junctions resolved.
+juce::String finalPath(HANDLE h)
+{
+    std::vector<wchar_t> buffer(32768);
+    const DWORD n = GetFinalPathNameByHandleW(h, buffer.data(), static_cast<DWORD>(buffer.size()),
+                                              FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (n == 0 || n >= buffer.size()) return {};
+    return juce::String(buffer.data());
+}
+
+HANDLE openNoFollow(const juce::File& f, bool directory)
+{
+    return CreateFileW(f.getFullPathName().toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                       FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0u), nullptr);
+}
+#endif
+
+// The real path of the staging folder, after checking that neither it nor its two parent
+// folders ("Deep Media\EZM") is a link or junction. Empty (and `error`): unsafe.
+juce::String checkedStagingRoot(const Layout& layout, juce::String& error)
+{
+#if JUCE_WINDOWS
+    auto dir = layout.stagingDir;
+    for (int level = 0; level < 3; ++level, dir = dir.getParentDirectory()) {
+        const DWORD attributes = GetFileAttributesW(dir.getFullPathName().toWideCharPointer());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+            || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            error = dir.getFullPathName() + " is missing, not a folder, or a link/junction";
+            return {};
+        }
+    }
+    const HANDLE h = openNoFollow(layout.stagingDir, true);
+    if (h == INVALID_HANDLE_VALUE) {
+        error = "cannot open " + layout.stagingDir.getFullPathName();
+        return {};
+    }
+    const auto path = finalPath(h);
+    CloseHandle(h);
+    if (path.isEmpty()) error = "cannot resolve " + layout.stagingDir.getFullPathName();
+    return path;
+#else
+    juce::ignoreUnused(error);
+    return layout.stagingDir.getFullPathName();
+#endif
+}
+
+// Copies one staged file into an installed copy. Opened without following a link, it must
+// be a plain file with a single name whose real path lies inside the staging folder
+// (`root`); its bytes go into a new file (which gets the ACL of its new folder) with the
+// staged file's modification time. Reading from the checked handle leaves no window to
+// swap the file for something else.
+bool copyCheckedFile(const juce::File& source, const juce::File& target, const juce::String& root, juce::String& error)
+{
+#if JUCE_WINDOWS
+    const HANDLE in = openNoFollow(source, false);
+    if (in == INVALID_HANDLE_VALUE) {
+        error = "cannot open " + source.getFullPathName();
+        return false;
+    }
+    bool ok = false;
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!GetFileInformationByHandle(in, &info))
+        error = "cannot read " + source.getFullPathName();
+    else if ((info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0)
+        error = source.getFullPathName() + " is a link or folder: refused";
+    else if (info.nNumberOfLinks != 1)
+        error = source.getFullPathName() + " has more than one name (hard link): refused";
+    else if (!finalPath(in).startsWithIgnoreCase(root + "\\"))
+        error = source.getFullPathName() + " is not inside the staging folder: refused";
+    else {
+        const HANDLE out = CreateFileW(target.getFullPathName().toWideCharPointer(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                       FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (out == INVALID_HANDLE_VALUE)
+            error = "cannot create " + target.getFullPathName();
+        else {
+            ok = true;
+            std::vector<char> buffer(1 << 20);
+            for (;;) {
+                DWORD got = 0, put = 0;
+                if (!ReadFile(in, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr)) {
+                    ok = false;
+                    break;
+                }
+                if (got == 0) break;
+                if (!WriteFile(out, buffer.data(), got, &put, nullptr) || put != got) {
+                    ok = false;
+                    break;
+                }
+            }
+            ok = ok && SetFileTime(out, nullptr, nullptr, &info.ftLastWriteTime);
+            CloseHandle(out);
+            if (!ok) {
+                error = "cannot copy " + source.getFileName();
+                target.deleteFile();
+            }
+        }
+    }
+    CloseHandle(in);
+    return ok;
+#else
+    juce::ignoreUnused(root);
+    if (source.copyFileTo(target)) {
+        target.setLastModificationTime(source.getLastModificationTime());
+        return true;
+    }
+    error = "cannot copy " + source.getFileName();
+    return false;
+#endif
+}
+
+bool copyChecked(const juce::File& source, const juce::File& target, const juce::String& root, juce::String& error)
+{
+#if JUCE_WINDOWS
+    const DWORD attributes = GetFileAttributesW(source.getFullPathName().toWideCharPointer());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        error = source.getFullPathName() + " is a link or junction: refused";
+        return false;
+    }
+    const bool isDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    const bool isDirectory = source.isDirectory();
+#endif
+    if (!isDirectory) return copyCheckedFile(source, target, root, error);
+    if (!target.createDirectory()) {
+        error = "cannot create " + target.getFullPathName();
+        return false;
+    }
+    for (const auto& child : source.findChildFiles(juce::File::findFilesAndDirectories,
+                                                   false, "*"))
+        if (!copyChecked(child, target.getChildFile(child.getFileName()), root, error)) return false;
+    return true;
+}
+
+// One attempt: the installed entry goes aside, the staged one takes its place. `root`
+// set (installed copy): the staged entry is copied with checks, never moved.
+bool tryReplace(const juce::File& staged, const juce::File& target, const juce::File& aside, const juce::String& root,
+                juce::String& error)
 {
     if (target.exists()) {
         if (aside.exists() && !deleteAll(aside)) {
@@ -111,6 +258,12 @@ bool tryReplace(const juce::File& staged, const juce::File& target, const juce::
             error = "cannot move " + target.getFileName() + " aside (still in use?)";
             return false;
         }
+    }
+    if (root.isNotEmpty()) {
+        if (copyChecked(staged, target, root, error)) return true;
+        deleteAll(target);
+        if (aside.exists()) aside.moveFileTo(target); // put the installed one back
+        return false;
     }
     if (staged.moveFileTo(target)) return true;
 
@@ -127,7 +280,7 @@ bool tryReplace(const juce::File& staged, const juce::File& target, const juce::
 }
 
 // Waits for the EZM that asked for the reload; ends it if it hangs on the way out.
-void waitForExit(int pid, const std::function<void(const juce::String&)>& log)
+void waitForExit(int pid, const Log& log)
 {
     if (pid <= 0) return;
 #if JUCE_WINDOWS
@@ -159,22 +312,29 @@ void waitForExit(int pid, const std::function<void(const juce::String&)>& log)
 #endif
 }
 
-void appendLog(const juce::File& installDir, const juce::String& line)
+void appendLog(const juce::File& folder, const juce::String& line)
 {
-    const auto logFile = installDir.getChildFile(kLogFile);
+    folder.createDirectory();
+    const auto logFile = folder.getChildFile(kLogFile);
     logFile.appendText(timeText(juce::Time::getCurrentTime()) + "  " + line + "\r\n", false, false, "\r\n");
 }
 
-// One line per staged file (bundles file by file): what a start-up attempt was made with.
-juce::StringArray stagedFingerprint(const juce::File& installDir)
+void trimLog(const juce::File& folder)
 {
-    const auto staging = stagingDirectory(installDir);
+    const auto logFile = folder.getChildFile(kLogFile);
+    if (logFile.getSize() > kMaxLogBytes) logFile.deleteFile();
+}
+
+// One line per staged file (bundles file by file): what a start-up attempt was made with.
+juce::StringArray stagedFingerprint(const Layout& layout)
+{
+    const auto& staging = layout.stagingDir;
     juce::StringArray lines;
     auto add = [&](const juce::File& f) {
         lines.add(f.getRelativePathFrom(staging).replaceCharacter('\\', '/') + "|" + juce::String(f.getSize()) + "|"
                   + juce::String(f.getLastModificationTime().toMilliseconds()));
     };
-    for (const auto& staged : stagedEntries(staging)) {
+    for (const auto& staged : stagedEntries(layout)) {
         if (!staged.isDirectory()) {
             add(staged);
             continue;
@@ -186,7 +346,10 @@ juce::StringArray stagedFingerprint(const juce::File& installDir)
     return lines;
 }
 
-bool startEzm(const juce::File& installDir, const std::function<void(const juce::String&)>& log)
+// Starts EZM (not elevated: this process is not). A portable copy rolls back to
+// EZM.previous.exe when the new exe does not start; an installed copy cannot (the
+// folder is the administrators').
+bool startEzm(const juce::File& installDir, const Log& log, bool canRollBack)
 {
     const auto exe = installDir.getChildFile(kExeName);
     const auto previous = installDir.getChildFile(kPreviousExe);
@@ -196,7 +359,7 @@ bool startEzm(const juce::File& installDir, const std::function<void(const juce:
         return true;
     }
     log("ERROR: could not start " + exe.getFullPathName());
-    if (!previous.existsAsFile()) return false;
+    if (!canRollBack || !previous.existsAsFile()) return false;
 
     // The new build does not even start: go back to the previous one.
     const auto failed = installDir.getChildFile("EZM.failed.exe");
@@ -215,7 +378,85 @@ bool startEzm(const juce::File& installDir, const std::function<void(const juce:
     return false;
 }
 
+// Installed copy: runs <install dir>\EZM.exe kInstallFlag elevated and waits for it.
+// Returns its exit code, or -1 when it did not start (prompt cancelled), -2 on timeout.
+int runElevatedInstall(const juce::File& installDir)
+{
+#if JUCE_WINDOWS
+    const auto exe = installDir.getChildFile(kExeName).getFullPathName();
+    const juce::String parameters(kInstallFlag);
+    const auto folder = installDir.getFullPathName();
+    SHELLEXECUTEINFOW info = {};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = L"runas";
+    info.lpFile = exe.toWideCharPointer();
+    info.lpParameters = parameters.toWideCharPointer();
+    info.lpDirectory = folder.toWideCharPointer();
+    info.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&info) || info.hProcess == nullptr) return -1;
+    DWORD code = 1;
+    if (WaitForSingleObject(info.hProcess, kElevatedWaitMs) != WAIT_OBJECT_0)
+        code = static_cast<DWORD>(-2);
+    else
+        GetExitCodeProcess(info.hProcess, &code);
+    CloseHandle(info.hProcess);
+    return static_cast<int>(code);
+#else
+    juce::ignoreUnused(installDir);
+    return -1;
+#endif
+}
+
 } // namespace
+
+juce::File Layout::targetFor(const juce::String& entryName) const
+{
+    if (installed && entryName.endsWithIgnoreCase(".vst3")) return vst3Dir.getChildFile(entryName);
+    return installDir.getChildFile(entryName);
+}
+
+Layout portableLayout(const juce::File& installDir)
+{
+    Layout l;
+    l.installDir = installDir;
+    l.stagingDir = installDir.getChildFile(kStagingFolder);
+    l.stateDir = installDir;
+    l.vst3Dir = installDir;
+    return l;
+}
+
+Layout installedLayout(const juce::File& installDir, const juce::File& userDir, const juce::File& vst3Dir)
+{
+    Layout l;
+    l.installDir = installDir;
+    l.stagingDir = userDir.getChildFile(kStagingFolder);
+    l.stateDir = userDir;
+    l.vst3Dir = vst3Dir;
+    l.installed = true;
+    return l;
+}
+
+Layout layoutFor(const juce::File& installDir)
+{
+    if (InstallInfo::isRegisteredInstall(installDir) || !InstallInfo::canWriteTo(installDir))
+        return installedLayout(installDir, InstallInfo::userDataDirectory(), InstallInfo::vst3Directory());
+    return portableLayout(installDir);
+}
+
+Layout currentLayout()
+{
+    static const Layout layout = layoutFor(installDirectory()); // does not change while EZM runs
+    return layout;
+}
+
+bool isInstallableEntry(const juce::File& staged)
+{
+    const auto name = staged.getFileName();
+    if (staged.isDirectory())
+        return name == kBrowserExtension || (name.startsWith("EZM ") && name.endsWithIgnoreCase(".vst3"));
+    return name.equalsIgnoreCase(kExeName) || name.equalsIgnoreCase(kCameraDll);
+}
 
 juce::File installDirectory()
 {
@@ -224,14 +465,19 @@ juce::File installDirectory()
 
 juce::File stagingDirectory(const juce::File& installDir)
 {
-    return installDir.getChildFile(kStagingFolder);
+    return portableLayout(installDir).stagingDir;
+}
+
+bool hasPendingUpdate(const Layout& layout)
+{
+    for (const auto& staged : stagedEntries(layout))
+        if (differs(staged, layout.targetFor(staged.getFileName()))) return true;
+    return false;
 }
 
 bool hasPendingUpdate(const juce::File& installDir)
 {
-    for (const auto& staged : stagedEntries(stagingDirectory(installDir)))
-        if (differs(staged, installDir.getChildFile(staged.getFileName()))) return true;
-    return false;
+    return hasPendingUpdate(portableLayout(installDir));
 }
 
 juce::String launchReload()
@@ -250,16 +496,16 @@ juce::String launchReload()
     return {};
 }
 
-bool claimUpdateAtStart(const juce::File& installDir)
+bool claimUpdateAtStart(const Layout& layout)
 {
-    const auto record = installDir.getChildFile(kStartAttemptFile);
-    if (!hasPendingUpdate(installDir)) {
+    const auto record = layout.stateDir.getChildFile(kStartAttemptFile);
+    if (!hasPendingUpdate(layout)) {
         record.deleteFile(); // installed (or nothing staged): a later set gets its own attempt
         return false;
     }
     juce::StringArray tried;
     record.readLines(tried);
-    const auto staged = stagedFingerprint(installDir);
+    const auto staged = stagedFingerprint(layout);
     bool anythingNew = false;
     for (const auto& line : staged)
         if (!tried.contains(line)) anythingNew = true;
@@ -270,56 +516,77 @@ bool claimUpdateAtStart(const juce::File& installDir)
     return record.replaceWithText(tried.joinIntoString("\n") + "\n"); // not recorded: no attempt (no loop)
 }
 
+bool claimUpdateAtStart(const juce::File& installDir)
+{
+    return claimUpdateAtStart(portableLayout(installDir));
+}
+
 bool handOverPendingUpdateAtStart()
 {
-    const auto installDir = installDirectory();
-    if (!claimUpdateAtStart(installDir)) return false;
-    appendLog(installDir, "---- Start: staged update in " + stagingDirectory(installDir).getFullPathName()
-                              + ", handing over to the updater before opening EZM");
+    const auto layout = currentLayout();
+    if (!claimUpdateAtStart(layout)) return false;
+    appendLog(layout.stateDir, "---- Start: staged update in " + layout.stagingDir.getFullPathName()
+                                   + ", handing over to the updater before opening EZM");
     if (const auto error = launchReload(); error.isNotEmpty()) {
-        appendLog(installDir, "ERROR: " + error + " Starting the installed EZM.");
+        appendLog(layout.stateDir, "ERROR: " + error + " Starting the installed EZM.");
         return false;
     }
     return true;
 }
 
-ApplyResult applyStagedUpdate(const juce::File& installDir, const std::function<void(const juce::String&)>& log,
-                              int retryMs)
+ApplyResult applyStagedUpdate(const Layout& layout, const Log& log, int retryMs)
 {
     ApplyResult result;
-    const auto entries = stagedEntries(stagingDirectory(installDir));
+    const auto entries = stagedEntries(layout);
     if (entries.empty()) {
-        log("Nothing staged in " + stagingDirectory(installDir).getFullPathName() + ": plain restart");
+        log("Nothing staged in " + layout.stagingDir.getFullPathName() + ": plain restart");
         return result;
+    }
+
+    juce::String root;
+    if (layout.installed) {
+        juce::String error;
+        root = checkedStagingRoot(layout, error);
+        if (root.isEmpty()) {
+            log("ERROR: " + error + "; nothing installed");
+            for (const auto& staged : entries) result.failed.add(staged.getFileName());
+            return result;
+        }
     }
 
     for (const auto& staged : entries) {
         const auto name = staged.getFileName();
-        const auto target = installDir.getChildFile(name);
+        const auto target = layout.targetFor(name);
         const bool isExe = name.equalsIgnoreCase(kExeName);
         // The previous EZM.exe stays as EZM.previous.exe; other entries only until they are replaced.
-        const auto aside = isExe ? installDir.getChildFile(kPreviousExe) : installDir.getChildFile(name + kAsideSuffix);
+        const auto aside = isExe ? layout.installDir.getChildFile(kPreviousExe) : target.getSiblingFile(name + kAsideSuffix);
+        if (layout.installed && !differs(staged, target)) { // removed from staging by the non-elevated side
+            log(name + ": already installed");
+            continue;
+        }
         log(name + ": " + describe(target) + "  ->  " + describe(staged));
 
         const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(std::max(0, retryMs));
         juce::String error;
         bool ok = false;
         for (int attempt = 1;; ++attempt) {
-            if (tryReplace(staged, target, aside, error)) {
+            if (tryReplace(staged, target, aside, root, error)) {
                 ok = true;
                 if (attempt > 1) log("  succeeded on attempt " + juce::String(attempt));
                 break;
             }
+            if (error.contains("refused")) break; // checks do not change by waiting
             if (juce::Time::getMillisecondCounter() >= deadline) break;
             if (attempt == 1) log("  " + error + ": retrying");
             juce::Thread::sleep(250);
         }
         if (!ok) {
-            log("  ERROR: " + error + "; left in " + kStagingFolder + "\\ for the next reload");
+            log("  ERROR: " + error + "; left in " + layout.stagingDir.getFullPathName() + " for the next reload");
             result.failed.add(name);
             continue;
         }
         ++result.replaced;
+        result.installed.add(name);
         if (isExe)
             log("  previous version kept as " + juce::String(kPreviousExe));
         else if (aside.exists() && !deleteAll(aside))
@@ -327,6 +594,22 @@ ApplyResult applyStagedUpdate(const juce::File& installDir, const std::function<
     }
     log(juce::String(result.replaced) + " replaced, " + juce::String(result.failed.size()) + " failed");
     return result;
+}
+
+ApplyResult applyStagedUpdate(const juce::File& installDir, const Log& log, int retryMs)
+{
+    return applyStagedUpdate(portableLayout(installDir), log, retryMs);
+}
+
+void removeInstalledFromStaging(const Layout& layout, const Log& log)
+{
+    for (const auto& staged : stagedEntries(layout)) {
+        if (differs(staged, layout.targetFor(staged.getFileName()))) {
+            log(staged.getFileName() + ": not installed, kept in " + layout.stagingDir.getFullPathName());
+            continue;
+        }
+        if (!deleteAll(staged)) log("note: could not remove the installed copy " + staged.getFullPathName());
+    }
 }
 
 int runUpdater(const juce::StringArray& args)
@@ -340,16 +623,63 @@ int runUpdater(const juce::StringArray& args)
     // Do not hold the install folder as the working directory while replacing its contents.
     juce::File::getSpecialLocation(juce::File::tempDirectory).setAsCurrentWorkingDirectory();
 
-    const auto logFile = installDir.getChildFile(kLogFile);
-    if (logFile.getSize() > kMaxLogBytes) logFile.deleteFile();
-    auto log = [&installDir](const juce::String& line) { appendLog(installDir, line); };
+    const auto layout = layoutFor(installDir);
+    trimLog(layout.stateDir);
+    auto log = [&layout](const juce::String& line) { appendLog(layout.stateDir, line); };
     log("---- Reload: updater " + juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName()
         + " for EZM pid " + juce::String(pid) + " in " + installDir.getFullPathName());
 
     waitForExit(pid, log);
-    const auto result = applyStagedUpdate(installDir, log);
-    const bool started = startEzm(installDir, log);
-    return started ? (result.failed.isEmpty() ? 0 : 3) : 4;
+    if (!layout.installed) {
+        const auto result = applyStagedUpdate(layout, log);
+        const bool started = startEzm(installDir, log, true);
+        return started ? (result.failed.isEmpty() ? 0 : 3) : 4;
+    }
+
+    int code = 0;
+    if (!hasPendingUpdate(layout)) {
+        log("Nothing new staged in " + layout.stagingDir.getFullPathName() + ": plain restart");
+    } else {
+        log("Installing the update from " + layout.stagingDir.getFullPathName() + " (administrator prompt)");
+        code = runElevatedInstall(installDir);
+        if (code == -1)
+            log("The administrator prompt was cancelled (or Windows did not start it): nothing installed");
+        else if (code == -2)
+            log("ERROR: the elevated installer did not finish in time");
+        else
+            log("Elevated installer exit code " + juce::String(code) + " (details in "
+                + installDir.getChildFile(kLogFile).getFullPathName() + ")");
+        removeInstalledFromStaging(layout, log);
+    }
+    const bool started = startEzm(installDir, log, false);
+    return started ? (code == 0 ? 0 : 3) : 4;
+}
+
+int runInstallUpdate(const std::function<void(const juce::StringArray&)>& afterApply)
+{
+    const auto installDir = installDirectory();
+    // Only the EZM that the installer put in its registered folder installs updates this way.
+    if (!InstallInfo::isRegisteredInstall(installDir)) return 2;
+    juce::File::getSpecialLocation(juce::File::tempDirectory).setAsCurrentWorkingDirectory();
+
+    // All paths from this process itself: its own folder, the registry and its user's
+    // profile. Nothing from the command line.
+    const auto layout = installedLayout(installDir, InstallInfo::userDataDirectory(), InstallInfo::vst3Directory());
+    trimLog(installDir);
+    auto log = [&installDir](const juce::String& line) { appendLog(installDir, line); }; // never the user's folders
+    log("---- Install update (elevated) from " + layout.stagingDir.getFullPathName() + " into " + installDir.getFullPathName()
+        + " and " + layout.vst3Dir.getFullPathName());
+
+    // Leftovers of earlier swaps that were still locked then.
+    for (const auto& dir : { installDir, layout.vst3Dir })
+        for (const auto& f : dir.findChildFiles(juce::File::findFilesAndDirectories, false, juce::String("EZM*") + kAsideSuffix))
+            deleteAll(f);
+
+    const auto result = applyStagedUpdate(layout, log, 15000);
+    if (afterApply && !result.installed.isEmpty()) afterApply(result.installed);
+    if (result.failed.isEmpty()) return 0;
+    juce::String ignored;
+    return checkedStagingRoot(layout, ignored).isEmpty() ? 2 : 3;
 }
 
 void cleanUpAfterReload()
@@ -359,9 +689,10 @@ void cleanUpAfterReload()
     for (const auto& f : temp.findChildFiles(juce::File::findFiles, false, juce::String(kHelperPrefix) + "*.exe"))
         if (f.getFileNameWithoutExtension() != kHelperPrefix + juce::String(pid)) f.deleteFile(); // fails while running: fine
 
-    const auto installDir = installDirectory();
-    for (const auto& f : installDir.findChildFiles(juce::File::findFilesAndDirectories, false,
-                                                   juce::String("*") + kAsideSuffix))
+    const auto layout = currentLayout();
+    if (layout.installed) return; // the elevated step removes its own leftovers
+    for (const auto& f : layout.installDir.findChildFiles(juce::File::findFilesAndDirectories, false,
+                                                          juce::String("*") + kAsideSuffix))
         deleteAll(f);
 }
 

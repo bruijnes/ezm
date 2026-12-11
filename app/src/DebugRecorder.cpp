@@ -15,16 +15,14 @@ DebugRecorder::~DebugRecorder()
 
 juce::File DebugRecorder::folder() const
 {
-#if JUCE_WINDOWS
-    // A folder in the root of the system drive inherits read access for all local users,
-    // so recordings can be fetched and analysed remotely (e.g. by the build account).
-    return juce::File::getSpecialLocation(juce::File::windowsSystemDirectory) // C:\Windows\System32
-        .getParentDirectory()
-        .getParentDirectory()
-        .getChildFile("EZM-Recordings");
-#else
-    return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("EZM-Recordings");
-#endif
+    return defaultFolder();
+}
+
+juce::File DebugRecorder::defaultFolder()
+{
+    // Documents\EZM\Recordings (the known folder, also when Documents was moved). Earlier
+    // versions used <system drive>\EZM-Recordings; EZM moves those at start (Legacy.h).
+    return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("EZM").getChildFile("Recordings");
 }
 
 double DebugRecorder::seconds() const noexcept
