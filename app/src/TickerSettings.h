@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Deep Media
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+class CameraOutput;
+
+// Camera menu > Ticker settings: the portal's address, the access token (never shown
+// again once saved: typing replaces it), the scroll speed, and how the portal answers.
+class TickerSettings final : public juce::Component, private juce::Timer
+{
+public:
+    explicit TickerSettings(CameraOutput& camera);
+    ~TickerSettings() override;
+
+    void paint(juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override;
+    void save();
+    void updateTokenHint();
+
+    CameraOutput& camera_;
+    juce::Label portalLabel_, tokenLabel_, speedLabel_, statusLabel_, status_, updated_, hint_;
+    juce::TextEditor portal_, token_;
+    juce::ComboBox speed_;
+    juce::TextButton save_{ "Save" }, forget_{ "Forget token" }, close_{ "Close" };
+};

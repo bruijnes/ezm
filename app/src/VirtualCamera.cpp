@@ -10,6 +10,8 @@
 
 #include <juce_data_structures/juce_data_structures.h>
 
+#include <algorithm>
+#include <cstring>
 #include <random>
 
 #if JUCE_WINDOWS
@@ -37,6 +39,10 @@ constexpr const char* kMirrorKey = "cameraMirror";
 constexpr const char* kSourceKey = "cameraSource"; // "image" or "browser"
 constexpr const char* kPairingCodeKey = "browserVideoCode";
 constexpr const char* kBrowserPortKey = "browserVideoPort";
+constexpr const char* kTickerKey = "cameraTicker";
+constexpr const char* kTickerPortalKey = "tickerPortal";
+constexpr const char* kTickerTokenKey = "tickerToken"; // ticker::protectToken: encrypted for this user
+constexpr const char* kTickerSpeedKey = "tickerSpeed"; // "slow", "normal" or "fast"
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second.
 constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
@@ -439,6 +445,11 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
     enabled_ = settings_.getBoolValue(kEnabledKey, false);
     fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
     mirror_ = settings_.getBoolValue(kMirrorKey, false);
+    tickerOn_ = settings_.getBoolValue(kTickerKey, false);
+    tickerPortal_ = settings_.getValue(kTickerPortalKey, ticker::kDefaultPortal);
+    tickerToken_ = ticker::unprotectToken(settings_.getValue(kTickerTokenKey));
+    tickerSpeed_ = ticker::speedFromName(settings_.getValue(kTickerSpeedKey, "normal"));
+    configureTicker();
     animStart_ = std::chrono::steady_clock::now();
     if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
         imageFile_ = juce::File(path);
@@ -596,6 +607,150 @@ void CameraOutput::shownChanged()
 {
     dirty_ = true;
     ++shownSerial_;
+    ++baseSerial_;
+}
+
+void CameraOutput::setTicker(bool on)
+{
+    if (on == tickerOn_) return;
+    tickerOn_ = on;
+    settings_.setValue(kTickerKey, on);
+    settings_.saveIfNeeded();
+    configureTicker();
+    if (!on) hideTicker();
+    updateBrowserServer(); // the timer's rate
+}
+
+void CameraOutput::setTickerPortal(const juce::String& portal, const juce::String& newToken)
+{
+    tickerPortal_ = portal.trim().isEmpty() ? juce::String(ticker::kDefaultPortal) : portal.trim();
+    settings_.setValue(kTickerPortalKey, tickerPortal_);
+    if (newToken.trim().isNotEmpty()) {
+        tickerToken_ = newToken.trim();
+        settings_.setValue(kTickerTokenKey, ticker::protectToken(tickerToken_));
+    }
+    settings_.saveIfNeeded();
+    configureTicker();
+}
+
+void CameraOutput::forgetTickerToken()
+{
+    tickerToken_.clear();
+    settings_.removeValue(kTickerTokenKey);
+    settings_.saveIfNeeded();
+    configureTicker();
+}
+
+void CameraOutput::setTickerSpeed(ticker::Speed speed)
+{
+    tickerSpeed_ = speed;
+    settings_.setValue(kTickerSpeedKey, ticker::speedName(speed));
+    settings_.saveIfNeeded();
+}
+
+void CameraOutput::configureTicker()
+{
+    tickerFeed_.configure(tickerOn_, tickerPortal_, tickerToken_);
+    tickerLastCheck_ = 0; // look at the messages at the next tick
+}
+
+void CameraOutput::hideTicker()
+{
+    tickerTrack_.clear();
+    tickerScroll_.reset();
+    if (!tickerShowing_) return;
+    tickerShowing_ = false;
+    composed_ = {};
+    shownChanged(); // the plain frame again
+}
+
+void CameraOutput::updateTicker()
+{
+    if (!tickerOn_ || !enabled_) {
+        hideTicker();
+        return;
+    }
+    // The messages: when the portal sent new ones, and once a second for their expiry.
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (const auto serial = tickerFeed_.serial();
+        serial != tickerFeedSerial_ || tickerLastCheck_ == 0 || nowMs - tickerLastCheck_ >= 1000) {
+        tickerFeedSerial_ = serial;
+        tickerLastCheck_ = nowMs == 0 ? 1 : nowMs;
+        const auto texts = ticker::texts(ticker::active(tickerFeed_.snapshot().messages, juce::Time::getCurrentTime()));
+        if (texts != tickerTexts_) {
+            tickerTexts_ = texts;
+            // Rendered once; the strip on screen stays until it has scrolled out (Track).
+            const auto strip = ticker::renderStrip(texts, ticker::bandHeight(static_cast<int>(ezm::camera::kHeight)));
+            tickerStripId_ = 0;
+            if (strip.isValid()) {
+                tickerStripId_ = ++tickerStripCounter_;
+                tickerStrips_[tickerStripId_] = strip;
+            }
+        }
+    }
+    if (tickerStripId_ == 0) { // no (unexpired) messages: no band
+        hideTicker();
+        return;
+    }
+
+    const double seconds = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    const double position
+        = tickerScroll_.advance(seconds, ticker::pixelsPerSecond(tickerSpeed_, static_cast<int>(ezm::camera::kHeight)));
+    const double stripWidth = tickerStrips_[tickerStripId_].getWidth();
+    tickerTrack_.update(position, static_cast<double>(ezm::camera::kWidth), tickerStripId_, stripWidth);
+    // Strips no longer on the track (and not current) go.
+    for (auto it = tickerStrips_.begin(); it != tickerStrips_.end();) {
+        const auto id = it->first;
+        const auto& segments = tickerTrack_.segments();
+        const bool used = id == tickerStripId_
+                          || std::any_of(segments.begin(), segments.end(), [id](const ticker::Track::Segment& s) { return s.strip == id; });
+        it = used ? std::next(it) : tickerStrips_.erase(it);
+    }
+
+    // At the camera's frame rate (at once when the image under it changed).
+    const bool baseChanged = !tickerShowing_ || composedBase_ != baseSerial_;
+    if (!baseChanged && nowMs - lastCompose_ < 1000 / ezm::camera::kFrameRate - 4) return;
+    lastCompose_ = nowMs;
+    composeTicker();
+}
+
+void CameraOutput::composeTicker()
+{
+    const int w = static_cast<int>(ezm::camera::kWidth), h = static_cast<int>(ezm::camera::kHeight);
+    const int band = ticker::bandHeight(h);
+    juce::Image base = baseFrame();
+    if (!base.isValid()) { // no image: the band over the camera's idle frame
+        if (!idleFrame_.isValid()) {
+            idleFrame_ = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+            const juce::Image::BitmapData data(idleFrame_, juce::Image::BitmapData::writeOnly);
+            ezm::camera::renderIdleFrame(data.getLinePointer(0), static_cast<std::size_t>(data.lineStride), w, h);
+        }
+        base = idleFrame_;
+    }
+    if (!composed_.isValid()) composed_ = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+    // The whole frame when the image changed, else only the band's rows (the rest is as it was).
+    const bool whole = composedBase_ != baseSerial_ || !tickerShowing_;
+    const int top = whole ? 0 : h - band;
+    if (base.getFormat() == juce::Image::ARGB && base.getWidth() == w && base.getHeight() == h) {
+        const juce::Image::BitmapData src(base, 0, top, w, h - top, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData dst(composed_, 0, top, w, h - top, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < h - top; ++y)
+            std::memcpy(dst.getLinePointer(y), src.getLinePointer(y), static_cast<std::size_t>(w) * 4);
+    } else {
+        juce::Graphics g(composed_);
+        g.setColour(juce::Colours::black);
+        g.fillRect(0, top, w, h - top);
+        g.reduceClipRegion(0, top, w, h - top);
+        g.drawImageAt(base, 0, 0);
+    }
+    composedBase_ = baseSerial_;
+    ticker::drawBand(composed_, tickerTrack_.segments(), tickerScroll_.position(), [this](juce::uint64 id) {
+        const auto it = tickerStrips_.find(id);
+        return it != tickerStrips_.end() ? it->second : juce::Image();
+    });
+    tickerShowing_ = true;
+    dirty_ = true;
+    ++shownSerial_;
 }
 
 void CameraOutput::newPairingCode()
@@ -614,7 +769,8 @@ void CameraOutput::updateBrowserServer()
     browser_->setCameraState(browser, enabled_);
     // Browser frames come at up to 30 per second: poll for them often enough. A GIF's
     // frames change at their own times: look often enough to show each within a tick.
-    const int interval = enabled_ && (browser || !animFrames_.empty()) ? 15 : 250;
+    // The ticker moves every frame.
+    const int interval = enabled_ && (browser || !animFrames_.empty() || tickerOn_) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
 
@@ -733,7 +889,7 @@ void CameraOutput::publish()
 {
     if (!section_ || !section_->writer) return;
     const auto now = VirtualCamera::wallClock();
-    const auto& shown = showingBrowser_ ? browserFrame_ : frame_;
+    const auto& shown = shownFrame();
     if (shown.isValid()) {
         const juce::Image::BitmapData data(shown, juce::Image::BitmapData::readOnly);
         section_->writer->write(data.getLinePointer(0), static_cast<std::size_t>(data.lineStride), now);
@@ -751,6 +907,7 @@ void CameraOutput::timerCallback()
             showingBrowser_ = false;
             shownChanged();
         }
+        hideTicker();
         if (section_) {
             section_->writer->clear(VirtualCamera::wallClock());
             closeSection();
@@ -761,6 +918,7 @@ void CameraOutput::timerCallback()
     // EZM's preview shows the browser video.
     pollBrowser();
     advanceAnimation();
+    updateTicker();
     if (!section_ && !openSection()) return;
     if (dirty_) publish();
     if (const auto now = juce::Time::getMillisecondCounter(); now - lastHeartbeat_ >= 1000) {

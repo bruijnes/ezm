@@ -4,6 +4,7 @@
 
 #include "BuildInfo.h"
 #include "LevelMeter.h"
+#include "TickerSettings.h"
 
 #include <EzmTheme.h>
 
@@ -38,7 +39,7 @@ CameraPreviewState previewState(const CameraOutput& camera)
     }
     state.frame = camera.shownFrame();
     state.serial = camera.shownSerial();
-    const bool image = state.frame.isValid();
+    const bool image = camera.hasImageFrame(); // (state.frame may be the idle frame under the ticker)
     const auto frames = camera.animationFrames();
     const auto imageLabel = frames > 0 ? "Animated GIF" + dot + juce::String(static_cast<int>(frames)) + " frames" : juce::String("Image");
     if (camera.showingBrowserVideo())
@@ -47,6 +48,7 @@ CameraPreviewState previewState(const CameraOutput& camera)
         state.label = (image ? imageLabel : juce::String("Idle frame")) + dot + "no browser video";
     else
         state.label = image ? imageLabel : "Idle frame" + dot + "no image";
+    if (camera.ticker() && camera.tickerMessages() > 0) state.label << dot << "ticker";
     if (camera.busy()) state.label = "Setting up...";
     else if (camera.lastError().isNotEmpty()) state.label = "Error: " + camera.lastError(); // (not describe(): it reads the registry)
     return state;
@@ -1305,6 +1307,9 @@ void MainComponent::showCameraMenu()
     menu.addItem("Fill (crop the edges)", true, camera_.fit() == Fit::Fill, [this] { camera_.setFit(Fit::Fill); });
     menu.addItem("Fit (black bars)", true, camera_.fit() == Fit::Fit, [this] { camera_.setFit(Fit::Fit); });
     menu.addItem("Mirror (flip left-right)", true, camera_.mirror(), [this] { camera_.setMirror(!camera_.mirror()); });
+    menu.addSeparator();
+    menu.addItem("Ticker", true, camera_.ticker(), [this] { camera_.setTicker(!camera_.ticker()); });
+    menu.addItem("Ticker settings...", [this] { showTickerSettings(); });
     if (installation == Installation::Outdated || installation == Installation::Installed) {
         menu.addSeparator();
         if (installation == Installation::Outdated)
@@ -1312,6 +1317,17 @@ void MainComponent::showCameraMenu()
         menu.addItem("Uninstall EZM Camera (administrator)...", ready, false, [this, report] { camera_.uninstall(report); });
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraButton_));
+}
+
+void MainComponent::showTickerSettings()
+{
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new TickerSettings(camera_));
+    options.dialogTitle = "Ticker settings";
+    options.dialogBackgroundColour = kBackground;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
 }
 
 void MainComponent::showBrowserExtensionHelp()

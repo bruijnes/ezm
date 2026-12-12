@@ -9,10 +9,12 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
 #include "AnimatedImage.h"
+#include "Ticker.h"
 
 // "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
 // OBS, browsers) can pick like a webcam. Its media source, EZMCamera.dll (camera/), runs
@@ -108,6 +110,22 @@ public:
     bool mirror() const noexcept { return mirror_; }
     void setMirror(bool mirror);
 
+    // The news ticker along the bottom of the frame (Ticker.h): drawn after scaling and
+    // mirroring, so that its text never reads mirrored; shown while it is on and the portal
+    // has unexpired messages.
+    bool ticker() const noexcept { return tickerOn_; }
+    void setTicker(bool on);
+    const juce::String& tickerPortal() const noexcept { return tickerPortal_; }
+    bool hasTickerToken() const noexcept { return tickerToken_.isNotEmpty(); }
+    // A new portal address; a non-empty token replaces the saved one (empty: keep it).
+    void setTickerPortal(const juce::String& portal, const juce::String& newToken);
+    void forgetTickerToken();
+    ticker::Speed tickerSpeed() const noexcept { return tickerSpeed_; }
+    void setTickerSpeed(ticker::Speed speed);
+    ticker::Feed::Snapshot tickerState() const { return tickerFeed_.snapshot(); }
+    // Unexpired messages the ticker shows (0: the band is hidden).
+    int tickerMessages() const noexcept { return tickerTexts_.size(); }
+
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
     void setSource(VirtualCamera::Source source);
     // Browser video: the server's state for the menu ("connected, 30 fps", ...), the code
@@ -123,8 +141,11 @@ public:
     // What the camera shows now, for EZM's preview (message thread): the 1280x720 frame
     // (null: the idle frame), a serial that changes with it, whether it is a browser
     // frame, and the browser frames received in the last second.
-    const juce::Image& shownFrame() const noexcept { return showingBrowser_ ? browserFrame_ : frame_; }
+    const juce::Image& shownFrame() const noexcept { return tickerShowing_ ? composed_ : baseFrame(); }
     juce::uint64 shownSerial() const noexcept { return shownSerial_; }
+    // An image is loaded (else the idle frame shows, without browser video).
+    bool hasImageFrame() const noexcept { return frame_.isValid(); }
+
     bool showingBrowserVideo() const noexcept { return showingBrowser_; }
     // The animated GIF's frame count (0: a still image, or its frames are still loading).
     std::size_t animationFrames() const noexcept { return animFrames_.size(); }
@@ -142,6 +163,11 @@ private:
     void loadAnimation();
     void stopAnimation();
     void advanceAnimation();
+    const juce::Image& baseFrame() const noexcept { return showingBrowser_ ? browserFrame_ : frame_; }
+    void configureTicker();
+    void updateTicker();
+    void hideTicker();
+    void composeTicker();
     void runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done);
 
     juce::PropertiesFile& settings_;
@@ -173,6 +199,25 @@ private:
     juce::Image browserFrame_;      // the latest browser frame, as the camera shows it
     juce::uint64 browserSerial_ = 0;
     bool showingBrowser_ = false;   // browserFrame_ rather than frame_
+
+    // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
+    // and those still on the track), and the frame with the band drawn over it.
+    bool tickerOn_ = false;
+    juce::String tickerPortal_, tickerToken_;
+    ticker::Speed tickerSpeed_ = ticker::Speed::Normal;
+    ticker::Feed tickerFeed_;
+    juce::uint64 tickerFeedSerial_ = 0;
+    juce::uint32 tickerLastCheck_ = 0;    // when expiry was last looked at (ms counter; 0: look now)
+    juce::StringArray tickerTexts_;       // what the current strip says
+    juce::uint64 tickerStripId_ = 0;      // the current strip (0: none)
+    juce::uint64 tickerStripCounter_ = 0;
+    std::map<juce::uint64, juce::Image> tickerStrips_;
+    ticker::Track tickerTrack_;
+    ticker::Scroll tickerScroll_;
+    bool tickerShowing_ = false;          // composed_ is what shows
+    juce::Image composed_, idleFrame_;
+    juce::uint64 baseSerial_ = 0, composedBase_ = 0; // the base frame's serial, and the one composed_ was made from
+    juce::uint32 lastCompose_ = 0;
 
     struct Section;
     std::unique_ptr<Section> section_;

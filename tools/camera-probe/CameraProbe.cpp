@@ -14,6 +14,9 @@
 //                                             read the shared memory as the media source does and
 //                                             print each new frame: the time since the first one
 //                                             and the colour at those points (default: the centre)
+//   ezm-camera-probe dump <prefix> [count] [interval-ms]
+//                                             save what EZM publishes in the shared memory:
+//                                             <prefix>-0.bmp ... (count frames, interval apart)
 //   ezm-camera-probe capture <out.bmp> [nv12|rgb32] [frames]
 //                                             read frames from "EZM Camera", save the last one,
 //                                             print the frame rate and the mean colour of regions
@@ -295,6 +298,34 @@ void printRegion(const char* name, const std::vector<std::uint8_t>& bgra, int x0
     std::printf("  %-12s R %5.1f  G %5.1f  B %5.1f\n", name, sum[0] / n, sum[1] / n, sum[2] / n);
 }
 
+int dump(const std::string& prefix, int count, int intervalMs)
+{
+    HANDLE section = OpenFileMappingW(FILE_MAP_READ, FALSE, kSectionName);
+    if (section == nullptr) return fail("OpenFileMapping (no app or EZM made the section yet?)", HRESULT_FROM_WIN32(GetLastError()));
+    const void* view = MapViewOfFile(section, FILE_MAP_READ, 0, 0, kSectionBytes);
+    if (view == nullptr) return fail("MapViewOfFile", HRESULT_FROM_WIN32(GetLastError()));
+    FrameReader reader;
+    int saved = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < count; ++i) {
+        const auto due = start + std::chrono::milliseconds(static_cast<long long>(i) * intervalMs);
+        while (std::chrono::steady_clock::now() < due) Sleep(1);
+        const auto poll = reader.poll(view, wallClock());
+        const std::string path = prefix + "-" + std::to_string(i) + ".bmp";
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        if (!poll.live) {
+            std::printf("%7lld ms  not live\n", ms);
+            continue;
+        }
+        if (saveBmp(path.c_str(), reader.frame())) ++saved;
+        std::printf("%7lld ms  %s\n", ms, path.c_str());
+    }
+    std::printf("%d frames saved\n", saved);
+    UnmapViewOfFile(view);
+    CloseHandle(section);
+    return 0;
+}
+
 int capture(const char* out, bool rgb32, int frames)
 {
     IMFActivate** devices = nullptr;
@@ -402,7 +433,8 @@ int main(int argc, char** argv)
 {
     if (argc < 2) {
         std::printf("usage: ezm-camera-probe list | create [session|system] [user|all] [seconds] | remove [user|all]\n"
-                    "       | feed <seconds> | watch <seconds> [x,y ...] | capture <out.bmp> [nv12|rgb32] [frames]\n");
+                    "       | feed <seconds> | watch <seconds> [x,y ...] | dump <prefix> [count] [interval-ms]\n"
+                    "       | capture <out.bmp> [nv12|rgb32] [frames]\n");
         return 1;
     }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -428,7 +460,9 @@ int main(int argc, char** argv)
         }
         if (points.empty()) points.emplace_back(static_cast<int>(kWidth) / 2, static_cast<int>(kHeight) / 2);
         result = watch(std::atoi(arg(2, "10").c_str()), points);
-    } else if (command == "capture")
+    } else if (command == "dump")
+        result = dump(arg(2, "frame"), std::atoi(arg(3, "1").c_str()), std::atoi(arg(4, "500").c_str()));
+    else if (command == "capture")
         result = capture(arg(2, "capture.bmp").c_str(), arg(3, "nv12") == "rgb32", std::atoi(arg(4, "90").c_str()));
     MFShutdown();
     CoUninitialize();
