@@ -234,7 +234,7 @@ TEST_CASE("ticker: band over a mirrored frame is not mirrored")
 TEST_CASE("ticker: token round trip")
 {
     CHECK(ticker::protectToken("").isEmpty());
-    const juce::String token = "s3cr3t-token_ABC";
+    const juce::String token = "round-trip-test-value";
     const auto stored = ticker::protectToken(token);
     CHECK(stored.isNotEmpty() && !stored.contains(token));
     CHECK(ticker::unprotectToken(stored) == token);
