@@ -89,7 +89,8 @@ Parsed parse(const juce::String& json)
             m.text = m.text.substring(0, kMaxTextLength - 1).trimEnd() + juce::String::fromUTF8("\xe2\x80\xa6"); // …
         if (const auto created = readTime(item["created"])) m.created = *created;
         const auto& expires = item["expires"];
-        if (!expires.isVoid() && !expires.isUndefined()) { // null or absent: no expiry
+        // null, absent or "": no expiry
+        if (!expires.isVoid() && !expires.isUndefined() && !(expires.isString() && expires.toString().trim().isEmpty())) {
             const auto when = readTime(expires);
             if (!when) continue;
             m.expires = *when;

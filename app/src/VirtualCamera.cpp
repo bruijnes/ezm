@@ -504,6 +504,7 @@ void CameraOutput::setEnabled(bool enabled, std::function<void(const juce::Strin
     enabled_ = enabled;
     settings_.setValue(kEnabledKey, enabled);
     settings_.saveIfNeeded();
+    configureTicker();
     const bool install = enabled && state != VirtualCamera::Installation::Installed;
     runInBackground(
         [enabled, install] {
@@ -517,6 +518,7 @@ void CameraOutput::setEnabled(bool enabled, std::function<void(const juce::Strin
                                          && VirtualCamera::installation() == VirtualCamera::Installation::NotInstalled) {
                 self->enabled_ = false;
                 self->settings_.setValue(kEnabledKey, false);
+                self->configureTicker();
             }
             if (done) done(error);
         });
@@ -545,6 +547,7 @@ void CameraOutput::uninstall(std::function<void(const juce::String&)> done)
     enabled_ = false;
     settings_.setValue(kEnabledKey, false);
     settings_.saveIfNeeded();
+    configureTicker();
     runInBackground(
         [] {
             // The camera belongs to this user: remove it here, not in the elevated helper
@@ -650,7 +653,8 @@ void CameraOutput::setTickerSpeed(ticker::Speed speed)
 
 void CameraOutput::configureTicker()
 {
-    tickerFeed_.configure(tickerOn_, tickerPortal_, tickerToken_);
+    // Asks the portal only while the camera can show it.
+    tickerFeed_.configure(tickerOn_ && enabled_, tickerPortal_, tickerToken_);
     tickerLastCheck_ = 0; // look at the messages at the next tick
 }
 
@@ -658,6 +662,9 @@ void CameraOutput::hideTicker()
 {
     tickerTrack_.clear();
     tickerScroll_.reset();
+    // Only the current strip is still wanted (none: the last set's memory goes too).
+    for (auto it = tickerStrips_.begin(); it != tickerStrips_.end();)
+        it = it->first == tickerStripId_ ? std::next(it) : tickerStrips_.erase(it);
     if (!tickerShowing_) return;
     tickerShowing_ = false;
     composed_ = {};

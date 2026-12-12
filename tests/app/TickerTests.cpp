@@ -30,10 +30,11 @@ TEST_CASE("ticker: parses the portal's messages")
     const auto p = ticker::parse(R"({"messages":[
         {"id":"a","text":"Welcome to the stream","created":"2026-12-12T10:00:00Z","expires":null},
         {"id":"b","text":"  Two\nlines\tand   spaces ","created":"2026-12-12T10:01:00.250Z","expires":"2026-12-12T12:00:00Z"},
-        {"id":"c","text":"no expiry field","created":"2026-12-12T10:02:00+01:00"}
+        {"id":"c","text":"no expiry field","created":"2026-12-12T10:02:00+01:00"},
+        {"id":"d","text":"empty expiry","expires":""}
       ],"updated":"2026-12-12T10:02:00Z"})");
     CHECK(p.ok);
-    CHECK(p.messages.size() == 3);
+    CHECK(p.messages.size() == 4);
     CHECK(p.messages[0].id == "a");
     CHECK(p.messages[0].text == "Welcome to the stream");
     CHECK(!p.messages[0].expires.has_value());
@@ -41,6 +42,7 @@ TEST_CASE("ticker: parses the portal's messages")
     CHECK(p.messages[1].text == "Two lines and spaces");
     CHECK(p.messages[1].expires.has_value() && *p.messages[1].expires == at("2026-12-12T12:00:00Z"));
     CHECK(!p.messages[2].expires.has_value());
+    CHECK(p.messages.size() == 4 && !p.messages[3].expires.has_value());
     CHECK(p.updated == "2026-12-12T10:02:00Z");
 }
 
