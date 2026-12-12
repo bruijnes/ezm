@@ -200,7 +200,7 @@ TEST_CASE("ticker: strip is drawn once, white text, loop-length wide")
     CHECK(capped.isValid() && capped.getWidth() <= ticker::kMaxStripWidth);
 }
 
-TEST_CASE("ticker: band over a mirrored frame is not mirrored")
+TEST_CASE("ticker: band without mirror reads left to right over any image")
 {
     juce::ScopedJuceInitialiser_GUI gui;
     // A strip with one bright column 10 px from its left edge.
@@ -229,6 +229,39 @@ TEST_CASE("ticker: band over a mirrored frame is not mirrored")
     // The band darkens the bottom; the image above it is unchanged.
     CHECK(frame.getPixelAt(100, y).getRed() < frame.getPixelAt(100, 600).getRed());
     CHECK(frame.getPixelAt(100, 600).getRed() > 0x60);
+}
+
+TEST_CASE("ticker: with mirror the band flips with the frame")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const int band = ticker::bandHeight(720);
+    juce::Image strip(juce::Image::ARGB, 200, band, true, juce::SoftwareImageType());
+    strip.clear({ 10, 0, 1, band }, juce::Colours::white);
+    // The image under the band: grey at the left, dark at the right (mirrored already).
+    juce::Image frame(juce::Image::ARGB, 1280, 720, true, juce::SoftwareImageType());
+    frame.clear({ 0, 0, 640, 720 }, juce::Colour(0xff808080));
+    frame.clear({ 640, 0, 640, 720 }, juce::Colour(0xff202020));
+
+    const double position = 1280 - 300;
+    std::vector<ticker::Track::Segment> segments{ { 1280, 200, 7 } };
+    ticker::drawBand(frame, segments, position, [&](juce::uint64 id) { return id == 7 ? strip : juce::Image(); }, true);
+    const int y = 720 - band / 2;
+    CHECK(brightestX(frame, y, 760, 1030) == 1279 - 310); // the text flipped with the image
+    // The image in the band's rows keeps its (mirrored) side: lighter left than right.
+    CHECK(frame.getPixelAt(100, y).getRed() > frame.getPixelAt(1180, y).getRed());
+    CHECK(frame.getPixelAt(100, 600).getRed() == 0x80);
+}
+
+TEST_CASE("ticker: the standard message comes first")
+{
+    juce::StringArray portal{ "one", "two" };
+    CHECK(ticker::withStandard("", portal) == portal);
+    CHECK(ticker::withStandard("   ", portal) == portal);
+    const auto all = ticker::withStandard(" Type at the portal ", portal);
+    CHECK(all.size() == 3);
+    CHECK(all[0] == "Type at the portal");
+    CHECK(all[2] == "two");
+    CHECK(ticker::withStandard("Only this", {}).size() == 1);
 }
 
 TEST_CASE("ticker: token round trip")

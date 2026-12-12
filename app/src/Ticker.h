@@ -23,8 +23,8 @@
 // Feed polls that every kPollSeconds on a thread of its own. CameraOutput (VirtualCamera.h)
 // asks it for the messages on the message thread, renders their text once into a strip
 // image (renderStrip) and, for every camera frame, draws the band and the strip at the
-// scroll position the clock gives (Track, drawBand), after the image was scaled and
-// mirrored: the text never reads mirrored.
+// scroll position the clock gives (Track, drawBand), after the image was scaled; with the
+// camera's Mirror on, the band is mirrored with the image.
 namespace ticker {
 
 inline constexpr const char* kDefaultPortal = "https://discord.vic.ci";
@@ -133,9 +133,17 @@ private:
 
 // Draws the band over the bottom of `frame` (ARGB) and the strips in it, each at
 // x = segment.start - position (sub-pixel: the motion stays even at any speed).
-// `stripFor` maps a segment's strip id to its image (null: skipped).
+// `stripFor` maps a segment's strip id to its image (null: skipped). With `mirror` the band
+// is flipped with the frame (whose image is mirrored already): the camera's Mirror is for
+// apps that show the camera mirrored, which then show the text the right way round.
 void drawBand(juce::Image& frame, const std::vector<Track::Segment>& segments, double position,
-              const std::function<juce::Image(juce::uint64)>& stripFor);
+              const std::function<juce::Image(juce::uint64)>& stripFor, bool mirror = false);
+
+// Flips rows [top, top + rows) of an ARGB image left-right in place.
+void flipRows(juce::Image& image, int top, int rows);
+
+// What the ticker shows: the standard message (when set) first, then the portal's.
+juce::StringArray withStandard(const juce::String& standard, const juce::StringArray& texts);
 
 // The portal's state, for the settings dialog.
 enum class Status

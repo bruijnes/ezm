@@ -43,6 +43,7 @@ constexpr const char* kTickerKey = "cameraTicker";
 constexpr const char* kTickerPortalKey = "tickerPortal";
 constexpr const char* kTickerTokenKey = "tickerToken"; // ticker::protectToken: encrypted for this user
 constexpr const char* kTickerSpeedKey = "tickerSpeed"; // "slow", "normal" or "fast"
+constexpr const char* kTickerStandardKey = "tickerStandard"; // shown first in every round
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second.
 constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
@@ -449,6 +450,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
     tickerPortal_ = settings_.getValue(kTickerPortalKey, ticker::kDefaultPortal);
     tickerToken_ = ticker::unprotectToken(settings_.getValue(kTickerTokenKey));
     tickerSpeed_ = ticker::speedFromName(settings_.getValue(kTickerSpeedKey, "normal"));
+    tickerStandard_ = settings_.getValue(kTickerStandardKey);
     configureTicker();
     animStart_ = std::chrono::steady_clock::now();
     if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
@@ -651,6 +653,15 @@ void CameraOutput::setTickerSpeed(ticker::Speed speed)
     settings_.saveIfNeeded();
 }
 
+void CameraOutput::setTickerStandard(const juce::String& text)
+{
+    if (text.trim() == tickerStandard_) return;
+    tickerStandard_ = text.trim();
+    settings_.setValue(kTickerStandardKey, tickerStandard_);
+    settings_.saveIfNeeded();
+    tickerLastCheck_ = 0; // in the next round
+}
+
 void CameraOutput::configureTicker()
 {
     // Asks the portal only while the camera can show it.
@@ -683,7 +694,8 @@ void CameraOutput::updateTicker()
         serial != tickerFeedSerial_ || tickerLastCheck_ == 0 || nowMs - tickerLastCheck_ >= 1000) {
         tickerFeedSerial_ = serial;
         tickerLastCheck_ = nowMs == 0 ? 1 : nowMs;
-        const auto texts = ticker::texts(ticker::active(tickerFeed_.snapshot().messages, juce::Time::getCurrentTime()));
+        const auto texts = ticker::withStandard(
+            tickerStandard_, ticker::texts(ticker::active(tickerFeed_.snapshot().messages, juce::Time::getCurrentTime())));
         if (texts != tickerTexts_) {
             tickerTexts_ = texts;
             // Rendered once; the strip on screen stays until it has scrolled out (Track).
@@ -695,7 +707,7 @@ void CameraOutput::updateTicker()
             }
         }
     }
-    if (tickerStripId_ == 0) { // no (unexpired) messages: no band
+    if (tickerStripId_ == 0) { // no standard message and no (unexpired) messages: no band
         hideTicker();
         return;
     }
@@ -754,7 +766,7 @@ void CameraOutput::composeTicker()
     ticker::drawBand(composed_, tickerTrack_.segments(), tickerScroll_.position(), [this](juce::uint64 id) {
         const auto it = tickerStrips_.find(id);
         return it != tickerStrips_.end() ? it->second : juce::Image();
-    });
+    }, mirror_);
     tickerShowing_ = true;
     dirty_ = true;
     ++shownSerial_;

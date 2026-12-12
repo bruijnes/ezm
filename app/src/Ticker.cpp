@@ -4,6 +4,7 @@
 
 #include <EzmTheme.h>
 
+#include <algorithm>
 #include <cmath>
 
 #if JUCE_WINDOWS
@@ -198,12 +199,41 @@ void Track::update(double position, double viewWidth, juce::uint64 strip, double
     }
 }
 
+void flipRows(juce::Image& image, int top, int rows)
+{
+    top = std::clamp(top, 0, image.getHeight());
+    rows = std::clamp(rows, 0, image.getHeight() - top);
+    if (!image.isValid() || rows == 0 || image.getFormat() != juce::Image::ARGB) return;
+    const juce::Image::BitmapData data(image, 0, top, image.getWidth(), rows, juce::Image::BitmapData::readWrite);
+    for (int y = 0; y < rows; ++y) {
+        auto* line = reinterpret_cast<juce::uint32*>(data.getLinePointer(y));
+        std::reverse(line, line + image.getWidth());
+    }
+}
+
+juce::StringArray withStandard(const juce::String& standard, const juce::StringArray& texts)
+{
+    juce::StringArray all;
+    if (standard.trim().isNotEmpty()) all.add(standard.trim());
+    all.addArray(texts);
+    return all;
+}
+
 void drawBand(juce::Image& frame, const std::vector<Track::Segment>& segments, double position,
-              const std::function<juce::Image(juce::uint64)>& stripFor)
+              const std::function<juce::Image(juce::uint64)>& stripFor, bool mirror)
 {
     if (!frame.isValid()) return;
     const int band = bandHeight(frame.getHeight());
     const auto area = frame.getBounds().removeFromBottom(band);
+    // Mirrored: unflip the image under the band, draw, and flip the whole band back.
+    if (mirror) flipRows(frame, area.getY(), band);
+    struct FlipBack
+    {
+        juce::Image& frame;
+        bool mirror;
+        int top, rows;
+        ~FlipBack() { if (mirror) flipRows(frame, top, rows); }
+    } flipBack{ frame, mirror, area.getY(), band };
     juce::Graphics g(frame);
     g.setColour(ezm::theme::background.withAlpha(0.82f));
     g.fillRect(area);

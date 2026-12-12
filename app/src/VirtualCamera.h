@@ -110,9 +110,9 @@ public:
     bool mirror() const noexcept { return mirror_; }
     void setMirror(bool mirror);
 
-    // The news ticker along the bottom of the frame (Ticker.h): drawn after scaling and
-    // mirroring, so that its text never reads mirrored; shown while it is on and the portal
-    // has unexpired messages.
+    // The news ticker along the bottom of the frame (Ticker.h): mirrored with the image when
+    // Mirror is on (for apps that show the camera mirrored); shown while it is on and there
+    // is a standard message or the portal has unexpired messages.
     bool ticker() const noexcept { return tickerOn_; }
     void setTicker(bool on);
     const juce::String& tickerPortal() const noexcept { return tickerPortal_; }
@@ -122,8 +122,11 @@ public:
     void forgetTickerToken();
     ticker::Speed tickerSpeed() const noexcept { return tickerSpeed_; }
     void setTickerSpeed(ticker::Speed speed);
+    // A message of EZM's own, shown first in every round (empty: none).
+    const juce::String& tickerStandard() const noexcept { return tickerStandard_; }
+    void setTickerStandard(const juce::String& text);
     ticker::Feed::Snapshot tickerState() const { return tickerFeed_.snapshot(); }
-    // Unexpired messages the ticker shows (0: the band is hidden).
+    // Messages the ticker shows, the standard one included (0: the band is hidden).
     int tickerMessages() const noexcept { return tickerTexts_.size(); }
 
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
@@ -203,7 +206,7 @@ private:
     // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
     // and those still on the track), and the frame with the band drawn over it.
     bool tickerOn_ = false;
-    juce::String tickerPortal_, tickerToken_;
+    juce::String tickerPortal_, tickerToken_, tickerStandard_;
     ticker::Speed tickerSpeed_ = ticker::Speed::Normal;
     ticker::Feed tickerFeed_;
     juce::uint64 tickerFeedSerial_ = 0;

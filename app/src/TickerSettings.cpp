@@ -33,13 +33,14 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
 {
     setUpLabel(portalLabel_, "Portal");
     setUpLabel(tokenLabel_, "Access token");
+    setUpLabel(standardLabel_, "Standard message");
     setUpLabel(speedLabel_, "Scroll speed");
     setUpLabel(statusLabel_, "Status");
     setUpLabel(status_, {}, false);
     setUpLabel(updated_, {});
     setUpLabel(hint_, {});
     hint_.setFont(juce::FontOptions(12.0f));
-    for (auto* l : { &portalLabel_, &tokenLabel_, &speedLabel_, &statusLabel_, &status_, &updated_, &hint_ }) addAndMakeVisible(*l);
+    for (auto* l : { &portalLabel_, &tokenLabel_, &standardLabel_, &speedLabel_, &statusLabel_, &status_, &updated_, &hint_ }) addAndMakeVisible(*l);
 
     portal_.setText(camera_.tickerPortal(), false);
     portal_.setTextToShowWhenEmpty(ticker::kDefaultPortal, theme::textDim);
@@ -51,6 +52,13 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
     token_.onReturnKey = [this] { save(); };
     addAndMakeVisible(token_);
     updateTokenHint();
+
+    // Shown first in every round, also when the portal has no messages.
+    standard_.setText(camera_.tickerStandard(), false);
+    standard_.setTextToShowWhenEmpty("For example: type your message at discord.vic.ci", theme::textDim);
+    standard_.onReturnKey = [this] { save(); };
+    standard_.onFocusLost = [this] { camera_.setTickerStandard(standard_.getText()); };
+    addAndMakeVisible(standard_);
 
     speed_.addItem("Slow", 1);
     speed_.addItem("Normal", 2);
@@ -77,7 +85,7 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
     };
     for (auto* b : { &save_, &forget_, &close_ }) addAndMakeVisible(*b);
 
-    setSize(480, 236);
+    setSize(480, 270);
     timerCallback();
     startTimer(500);
 }
@@ -95,6 +103,7 @@ void TickerSettings::updateTokenHint()
 void TickerSettings::save()
 {
     camera_.setTickerPortal(portal_.getText(), token_.getText());
+    camera_.setTickerStandard(standard_.getText());
     portal_.setText(camera_.tickerPortal(), false);
     token_.clear();
     updateTokenHint();
@@ -131,7 +140,7 @@ void TickerSettings::paint(juce::Graphics& g) { g.fillAll(theme::background); }
 void TickerSettings::resized()
 {
     auto area = getLocalBounds().reduced(16, 14);
-    const int labelWidth = 104, rowHeight = 26, gap = 8;
+    const int labelWidth = 124, rowHeight = 26, gap = 8;
     auto row = [&] {
         auto r = area.removeFromTop(rowHeight);
         area.removeFromTop(gap);
@@ -145,6 +154,9 @@ void TickerSettings::resized()
     forget_.setBounds(r.removeFromRight(110));
     r.removeFromRight(6);
     token_.setBounds(r);
+    r = row();
+    standardLabel_.setBounds(r.removeFromLeft(labelWidth));
+    standard_.setBounds(r);
     r = row();
     speedLabel_.setBounds(r.removeFromLeft(labelWidth));
     speed_.setBounds(r.removeFromLeft(140));

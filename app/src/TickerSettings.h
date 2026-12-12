@@ -7,7 +7,7 @@
 class CameraOutput;
 
 // Camera menu > Ticker settings: the portal's address, the access token (never shown
-// again once saved: typing replaces it), the scroll speed, and how the portal answers.
+// again once saved: typing replaces it), a standard message of EZM's own, the scroll speed, and how the portal answers.
 class TickerSettings final : public juce::Component, private juce::Timer
 {
 public:
@@ -23,8 +23,8 @@ private:
     void updateTokenHint();
 
     CameraOutput& camera_;
-    juce::Label portalLabel_, tokenLabel_, speedLabel_, statusLabel_, status_, updated_, hint_;
-    juce::TextEditor portal_, token_;
+    juce::Label portalLabel_, tokenLabel_, standardLabel_, speedLabel_, statusLabel_, status_, updated_, hint_;
+    juce::TextEditor portal_, token_, standard_;
     juce::ComboBox speed_;
     juce::TextButton save_{ "Save" }, forget_{ "Forget token" }, close_{ "Close" };
 };
