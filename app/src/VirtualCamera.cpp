@@ -44,9 +44,18 @@ constexpr const char* kTickerPortalKey = "tickerPortal";
 constexpr const char* kTickerTokenKey = "tickerToken"; // ticker::protectToken: encrypted for this user
 constexpr const char* kTickerSpeedKey = "tickerSpeed"; // "slow", "normal" or "fast"
 constexpr const char* kTickerStandardKey = "tickerStandard"; // shown first in every round
+constexpr const char* kAwayKey = "cameraAway";
+constexpr const char* kAwayImageKey = "cameraAwayImage";
+constexpr const char* kAwayMinutesKey = "cameraAwayMinutes";
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second.
 constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
+
+// The away detector's clock.
+std::int64_t steadyMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 juce::String freshPairingCode()
 {
@@ -452,11 +461,19 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
     tickerSpeed_ = ticker::speedFromName(settings_.getValue(kTickerSpeedKey, "normal"));
     tickerStandard_ = settings_.getValue(kTickerStandardKey);
     configureTicker();
-    animStart_ = std::chrono::steady_clock::now();
+    image_.start = std::chrono::steady_clock::now();
     if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
-        imageFile_ = juce::File(path);
-        source_ = juce::ImageFileFormat::loadFrom(imageFile_);
-        if (!source_.isValid()) source_ = VirtualCamera::loadWithWic(imageFile_);
+        image_.file = juce::File(path);
+        image_.source = loadImage(image_.file);
+    }
+    // Away: the image is loaded once, here and when chosen (switching only picks the frame).
+    const auto now = steadyMs();
+    awayDetector_.setEnabled(settings_.getBoolValue(kAwayKey, false), now);
+    awayDetector_.setTimeoutMinutes(settings_.getIntValue(kAwayMinutesKey, away::kDefaultMinutes), now);
+    awayDetector_.setImageSource(sourceKind_ == VirtualCamera::Source::Image, now);
+    if (const auto path = settings_.getValue(kAwayImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
+        away_.file = juce::File(path);
+        away_.source = loadImage(away_.file);
     }
     rebuildFrame();
     updateBrowserServer();
@@ -469,7 +486,8 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
 CameraOutput::~CameraOutput()
 {
     stopTimer();
-    stopAnimation();
+    stopAnimation(image_);
+    stopAnimation(away_);
     animLoader_.removeAllJobs(true, 5000);
     browser_->stop();
     // EZM is going: show the idle frame now rather than after the heartbeat times out.
@@ -560,21 +578,106 @@ void CameraOutput::uninstall(std::function<void(const juce::String&)> done)
         std::move(done));
 }
 
+juce::Image CameraOutput::loadImage(const juce::File& file)
+{
+    auto image = juce::ImageFileFormat::loadFrom(file);
+    if (!image.isValid()) image = VirtualCamera::loadWithWic(file);
+    return image;
+}
+
 juce::String CameraOutput::setImage(const juce::File& file)
 {
     juce::Image image;
     if (file != juce::File()) {
-        image = juce::ImageFileFormat::loadFrom(file);
-        if (!image.isValid()) image = VirtualCamera::loadWithWic(file);
+        image = loadImage(file);
         if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
     }
-    imageFile_ = file;
-    source_ = image;
-    animStart_ = std::chrono::steady_clock::now(); // a new image plays from its start
+    image_.file = file;
+    image_.source = image;
+    image_.start = std::chrono::steady_clock::now(); // a new image plays from its start
     settings_.setValue(kImageKey, file.getFullPathName());
     settings_.saveIfNeeded();
-    rebuildFrame();
+    renderPicture(image_);
     return {};
+}
+
+juce::String CameraOutput::setAwayImage(const juce::File& file)
+{
+    juce::Image image;
+    if (file != juce::File()) {
+        image = loadImage(file);
+        if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
+    }
+    away_.file = file;
+    away_.source = image;
+    away_.start = std::chrono::steady_clock::now();
+    settings_.setValue(kAwayImageKey, file.getFullPathName());
+    settings_.saveIfNeeded();
+    renderPicture(away_);
+    updateAway(false); // none any more: the image again (or now one to show)
+    return {};
+}
+
+void CameraOutput::setAwayOn(bool on)
+{
+    if (on == awayDetector_.enabled()) return;
+    const bool wanted = awayDetector_.enabled() || awayDetector_.test();
+    awayDetector_.setEnabled(on, steadyMs());
+    settings_.setValue(kAwayKey, on);
+    settings_.saveIfNeeded();
+    if (wanted != (on || awayDetector_.test())) renderPicture(away_); // a GIF's frames are kept only while they can show
+    updateAway(true);
+}
+
+void CameraOutput::setAwayMinutes(int minutes)
+{
+    awayDetector_.setTimeoutMinutes(minutes, steadyMs());
+    settings_.setValue(kAwayMinutesKey, awayDetector_.timeoutMinutes());
+    settings_.saveIfNeeded();
+    updateAway(true);
+}
+
+void CameraOutput::setAwayTest(bool on)
+{
+    if (on == awayDetector_.test()) return;
+    const bool wanted = awayDetector_.enabled() || awayDetector_.test();
+    awayDetector_.setTest(on, steadyMs());
+    if (wanted != (on || awayDetector_.enabled())) renderPicture(away_);
+    updateAway(true);
+}
+
+void CameraOutput::noteActivity()
+{
+    if (awayDetector_.noteActivity(steadyMs())) updateAway(false);
+}
+
+juce::Time CameraOutput::awaySince() const
+{
+    const auto last = awayDetector_.lastInputMs();
+    if (last == away::Detector::kNever) return {};
+    return juce::Time::getCurrentTime() - juce::RelativeTime::milliseconds(static_cast<juce::int64>(steadyMs() - last));
+}
+
+void CameraOutput::updateAway(bool poll)
+{
+    if (poll) awayDetector_.update(steadyMs(), away::systemIdleMs());
+    const bool show = awayDetector_.away() && away_.frame.isValid();
+    if (show == showingAway_) return;
+    showingAway_ = show;
+    if (show) { // an animated one plays from its start each time
+        away_.start = std::chrono::steady_clock::now();
+        if (!away_.frames.empty()) {
+            away_.index = 0;
+            away_.frame = away_.frames.front();
+        }
+    }
+    shownChanged();
+    updateBrowserServer(); // the timer's rate
+}
+
+bool CameraOutput::shows(const Picture& picture) const noexcept
+{
+    return &picture == &away_ ? showingAway_ : !showingAway_ && !showingBrowser_;
 }
 
 void CameraOutput::setFit(VirtualCamera::Fit fit)
@@ -601,6 +704,8 @@ void CameraOutput::setSource(VirtualCamera::Source source)
     sourceKind_ = source;
     settings_.setValue(kSourceKey, source == VirtualCamera::Source::Browser ? "browser" : "image");
     settings_.saveIfNeeded();
+    awayDetector_.setImageSource(source == VirtualCamera::Source::Image, steadyMs()); // never over browser video
+    updateAway(false);
     timerCallback(); // switch to (or away from) the browser frame now
 }
 
@@ -789,7 +894,8 @@ void CameraOutput::updateBrowserServer()
     // Browser frames come at up to 30 per second: poll for them often enough. A GIF's
     // frames change at their own times: look often enough to show each within a tick.
     // The ticker moves every frame.
-    const int interval = enabled_ && (browser || !animFrames_.empty() || tickerOn_) ? 15 : 250;
+    const bool animating = showingAway_ ? !away_.frames.empty() : !image_.frames.empty();
+    const int interval = enabled_ && (browser || animating || tickerOn_) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
 
@@ -805,67 +911,80 @@ juce::String CameraOutput::describe() const
     }
     if (!enabled_) return "Off";
     if (lastError_.isNotEmpty()) return "Error: " + lastError_;
+    if (showingAway_) return "On (away)";
     if (sourceKind_ == VirtualCamera::Source::Browser && showingBrowser_) return "On (browser video)";
-    return source_.isValid() ? "On" : "On (no image)";
+    return image_.source.isValid() ? "On" : "On (no image)";
 }
 
 void CameraOutput::rebuildFrame()
 {
-    frame_ = source_.isValid() ? VirtualCamera::renderFrame(source_, fit_, static_cast<int>(ezm::camera::kWidth),
-                                                            static_cast<int>(ezm::camera::kHeight), mirror_)
-                               : juce::Image();
     browser_->setRender(fit_, mirror_); // from the next browser frame on
-    shownChanged();
-    loadAnimation(); // a GIF's frames at the new size, fit or mirror (the first frame until then)
+    renderPicture(image_);
+    renderPicture(away_);
 }
 
-void CameraOutput::stopAnimation()
+void CameraOutput::renderPicture(Picture& picture)
 {
-    if (animCancel_) animCancel_->store(true);
-    animCancel_.reset();
-    animFrames_.clear(); // before a new job makes its own: never two sets in memory
-    animTimeline_ = {};
-    animIndex_ = 0;
+    picture.frame = picture.source.isValid() ? VirtualCamera::renderFrame(picture.source, fit_, static_cast<int>(ezm::camera::kWidth),
+                                                                          static_cast<int>(ezm::camera::kHeight), mirror_)
+                                             : juce::Image();
+    if (shows(picture)) shownChanged();
+    // A GIF's frames at the new size, fit or mirror (the first frame until then); the away
+    // image's only while it can show, so that an unused one takes no memory.
+    if (&picture != &away_ || awayDetector_.enabled() || awayDetector_.test()) loadAnimation(picture);
+    else stopAnimation(picture);
 }
 
-void CameraOutput::loadAnimation()
+void CameraOutput::stopAnimation(Picture& picture)
 {
-    stopAnimation();
-    if (!source_.isValid() || !anim::looksLikeGif(imageFile_)) return;
+    if (picture.cancel) picture.cancel->store(true);
+    picture.cancel.reset();
+    picture.frames.clear(); // before a new job makes its own: never two sets in memory
+    picture.timeline = {};
+    picture.index = 0;
+}
+
+void CameraOutput::loadAnimation(Picture& picture)
+{
+    stopAnimation(picture);
+    if (!picture.source.isValid() || !anim::looksLikeGif(picture.file)) return;
     auto cancel = std::make_shared<std::atomic<bool>>(false);
-    animCancel_ = cancel;
-    animLoader_.addJob([weak = juce::WeakReference<CameraOutput>(this), cancel, file = imageFile_, fit = fit_, mirror = mirror_] {
+    picture.cancel = cancel;
+    const bool isAway = &picture == &away_;
+    animLoader_.addJob([weak = juce::WeakReference<CameraOutput>(this), isAway, cancel, file = picture.file, fit = fit_, mirror = mirror_] {
         auto result = std::make_shared<anim::Animation>();
         const auto render = [fit, mirror](const juce::Image& canvas) {
             return VirtualCamera::renderFrame(canvas, fit, static_cast<int>(ezm::camera::kWidth), static_cast<int>(ezm::camera::kHeight),
                                               mirror);
         };
         if (!anim::loadAnimation(file, anim::kMaxFrames, render, *cancel, *result)) return; // a still image (or cancelled)
-        juce::MessageManager::callAsync([weak, cancel, result] {
+        juce::MessageManager::callAsync([weak, isAway, cancel, result] {
             auto* self = weak.get();
-            if (self == nullptr || cancel->load() || self->animCancel_ != cancel) return; // replaced meanwhile
-            self->animFrames_ = std::move(result->frames);
-            self->animTimeline_ = result->timeline;
-            self->animIndex_ = 0;
-            self->frame_ = self->animFrames_.front();
-            if (!self->showingBrowser_) self->shownChanged();
-            self->advanceAnimation(); // to where the clock is (after a fit change: where it was)
+            if (self == nullptr || cancel->load()) return;
+            auto& pic = isAway ? self->away_ : self->image_;
+            if (pic.cancel != cancel) return; // replaced meanwhile
+            pic.frames = std::move(result->frames);
+            pic.timeline = result->timeline;
+            pic.index = 0;
+            pic.frame = pic.frames.front();
+            if (self->shows(pic)) self->shownChanged();
+            self->advanceAnimation(pic); // to where the clock is (after a fit change: where it was)
             self->updateBrowserServer(); // the faster timer
         });
     });
 }
 
-void CameraOutput::advanceAnimation()
+void CameraOutput::advanceAnimation(Picture& picture)
 {
-    if (animFrames_.empty()) return;
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - animStart_).count();
-    const auto index = std::min(animTimeline_.frameAt(elapsed), animFrames_.size() - 1);
-    if (index == animIndex_) return;
-    animIndex_ = index;
-    frame_ = animFrames_[index];
-    // Under browser video it is not shown: no new frame for the camera (pollBrowser marks
-    // the change when the image shows again).
-    if (!showingBrowser_) shownChanged();
+    if (picture.frames.empty()) return;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - picture.start).count();
+    const auto index = std::min(picture.timeline.frameAt(elapsed), picture.frames.size() - 1);
+    if (index == picture.index) return;
+    picture.index = index;
+    picture.frame = picture.frames[index];
+    // Not shown (browser video, or away): no new frame for the camera (what shows again
+    // later marks the change then).
+    if (shows(picture)) shownChanged();
 }
 
 bool CameraOutput::openSection()
@@ -921,6 +1040,11 @@ void CameraOutput::publish()
 void CameraOutput::timerCallback()
 {
     updateBrowserServer();
+    // The session's idle time: once a second, and often while away (back at the first input).
+    if (const auto now = juce::Time::getMillisecondCounter(); now - awayLastPoll_ >= (showingAway_ ? 100u : 1000u)) {
+        awayLastPoll_ = now;
+        updateAway(true);
+    }
     if (!enabled_) {
         if (showingBrowser_) {
             showingBrowser_ = false;
@@ -936,7 +1060,7 @@ void CameraOutput::timerCallback()
     // Before the shared memory exists too (no app has opened the camera yet), so that
     // EZM's preview shows the browser video.
     pollBrowser();
-    advanceAnimation();
+    advanceAnimation(showingAway_ ? away_ : image_);
     updateTicker();
     if (!section_ && !openSection()) return;
     if (dirty_) publish();

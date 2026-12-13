@@ -7,6 +7,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include <array>
+#include <functional>
 
 // Connects a Mackie Control device (MCU Pro, X-Touch in MC mode, ...) over MIDI.
 // MIDI input arrives on a driver thread and is queued lock-free; the message
@@ -25,6 +26,10 @@ public:
     void disconnect();
     bool isConnected() const noexcept { return input_ != nullptr && output_ != nullptr; }
     juce::String deviceName() const { return input_ ? input_->getName() : juce::String(); }
+
+    // Someone used the surface (a button, a fader touched, a knob turned; not sysex, active
+    // sensing or fader positions). Message thread, at most once per tick.
+    std::function<void()> onActivity;
 
 private:
     void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage&) override;

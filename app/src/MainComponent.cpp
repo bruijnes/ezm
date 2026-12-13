@@ -4,6 +4,7 @@
 
 #include "BuildInfo.h"
 #include "LevelMeter.h"
+#include "AwaySettings.h"
 #include "TickerSettings.h"
 
 #include <EzmTheme.h>
@@ -42,7 +43,12 @@ CameraPreviewState previewState(const CameraOutput& camera)
     const bool image = camera.hasImageFrame(); // (state.frame may be the idle frame under the ticker)
     const auto frames = camera.animationFrames();
     const auto imageLabel = frames > 0 ? "Animated GIF" + dot + juce::String(static_cast<int>(frames)) + " frames" : juce::String("Image");
-    if (camera.showingBrowserVideo())
+    if (camera.showingAway()) {
+        const auto awayFrames = camera.awayAnimationFrames();
+        state.label = (awayFrames > 0 ? "Animated GIF" + dot + juce::String(static_cast<int>(awayFrames)) + " frames"
+                                      : juce::String("Image"))
+                      + dot + "away";
+    } else if (camera.showingBrowserVideo())
         state.label = "Browser video" + dot + juce::String(juce::roundToInt(camera.browserFps())) + " fps";
     else if (camera.source() == VirtualCamera::Source::Browser)
         state.label = (image ? imageLabel : juce::String("Idle frame")) + dot + "no browser video";
@@ -884,6 +890,7 @@ MainComponent::MainComponent() : preview_([this] { return previewState(camera_);
     surfaceLink_.surface().setFaderMaxDb(faderMaxDb_);
     host_.onSessionRebuilt = [this] { rebuildStrips(); };
     surfaceLink_.surface().setMasterOutput(host_.monitorOutput());
+    surfaceLink_.onActivity = [this] { camera_.noteActivity(); }; // present (EZM Camera's away image)
     surfaceLink_.connectAutomatically();
     rebuildStrips();
 
@@ -1310,6 +1317,9 @@ void MainComponent::showCameraMenu()
     menu.addSeparator();
     menu.addItem("Ticker", true, camera_.ticker(), [this] { camera_.setTicker(!camera_.ticker()); });
     menu.addItem("Ticker settings...", [this] { showTickerSettings(); });
+    menu.addSeparator();
+    menu.addItem("Away image", true, camera_.awayOn(), [this] { camera_.setAwayOn(!camera_.awayOn()); });
+    menu.addItem("Away settings...", [this] { showAwaySettings(); });
     if (installation == Installation::Outdated || installation == Installation::Installed) {
         menu.addSeparator();
         if (installation == Installation::Outdated)
@@ -1324,6 +1334,17 @@ void MainComponent::showTickerSettings()
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned(new TickerSettings(camera_));
     options.dialogTitle = "Ticker settings";
+    options.dialogBackgroundColour = kBackground;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
+}
+
+void MainComponent::showAwaySettings()
+{
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new AwaySettings(camera_));
+    options.dialogTitle = "Away image";
     options.dialogBackgroundColour = kBackground;
     options.useNativeTitleBar = true;
     options.resizable = false;

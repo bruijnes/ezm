@@ -66,11 +66,17 @@ void SurfaceLink::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMe
 
 void SurfaceLink::timerCallback()
 {
+    bool touched = false;
     const auto scope = fifo_.read(fifo_.getNumReady());
-    scope.forEach([this](int index) {
+    scope.forEach([this, &touched](int index) {
         const auto& m = queue_[static_cast<std::size_t>(index)];
         surface_.handleMidi(m.bytes, 3);
+        // A pressed button or touched fader (note on), a turned V-Pot or jog wheel (CC). Not
+        // fader positions: a motorised fader may report the moves EZM makes itself.
+        const int status = m.bytes[0] & 0xf0;
+        touched = touched || (status == 0x90 && m.bytes[2] > 0) || status == 0xb0;
     });
+    if (touched && onActivity) onActivity();
 
     if (++ticks_ % 6 != 0 || output_ == nullptr) return;
     for (const auto& msg : surface_.refresh())

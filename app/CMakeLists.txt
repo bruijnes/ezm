@@ -37,6 +37,8 @@ target_sources(EZM PRIVATE
     src/VirtualCamera.cpp
     src/Ticker.cpp
     src/TickerSettings.cpp
+    src/Away.cpp
+    src/AwaySettings.cpp
     src/AnimatedImage.cpp
     src/GifCompose.cpp
     src/BrowserVideo.cpp
@@ -99,6 +101,8 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/LevelMeterTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/AnimatedImageTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/TickerTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/AwayTests.cpp
+    src/Away.cpp
     src/Ticker.cpp
     src/AnimatedImage.cpp
     src/GifCompose.cpp

@@ -58,6 +58,7 @@ private:
     void showCameraMenu();
     void showBrowserExtensionHelp();
     void showTickerSettings();
+    void showAwaySettings();
     void setPreviewShown(bool shown); // saved in the settings
     void updateStatus();
 

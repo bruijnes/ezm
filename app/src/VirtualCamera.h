@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "AnimatedImage.h"
+#include "Away.h"
 #include "Ticker.h"
 
 // "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
@@ -81,7 +82,9 @@ class BrowserVideoServer;
 // on a background thread when the image, fit or mirror changes (the first frame shows
 // meanwhile; anim::kMaxFrames bounds the memory), then the timer shows each frame for its
 // delay, by the steady clock, looping as the GIF says. While the camera is enabled it also runs the browser video server (on
-// 127.0.0.1 only), so that the extension can connect and tell what EZM shows.
+// 127.0.0.1 only), so that the extension can connect and tell what EZM shows. The away
+// image is a second such image, swapped in while the session sees no input (Away.h); the
+// timer asks for the idle time once a second (every 100 ms while away).
 class CameraOutput final : private juce::Timer
 {
 public:
@@ -101,7 +104,7 @@ public:
     // Why the last enable / install / uninstall failed (empty: it did not).
     const juce::String& lastError() const noexcept { return lastError_; }
 
-    const juce::File& image() const noexcept { return imageFile_; }
+    const juce::File& image() const noexcept { return image_.file; }
     // An empty file clears the image (the camera shows its idle frame). Returns an error
     // when the file cannot be read as an image.
     juce::String setImage(const juce::File& file);
@@ -129,6 +132,29 @@ public:
     // Messages the ticker shows, the standard one included (0: the band is hidden).
     int tickerMessages() const noexcept { return tickerTexts_.size(); }
 
+    // The away image (Away.h): shown instead of the image while nobody uses the computer
+    // (keyboard, mouse, the control surface) for the timeout; with the image source only.
+    // Fit and Mirror apply to it, the ticker runs on over it.
+    bool awayOn() const noexcept { return awayDetector_.enabled(); }
+    void setAwayOn(bool on);
+    const juce::File& awayImage() const noexcept { return away_.file; }
+    // As setImage; an empty file clears it (nothing to show: the image stays).
+    juce::String setAwayImage(const juce::File& file);
+    int awayMinutes() const noexcept { return awayDetector_.timeoutMinutes(); }
+    void setAwayMinutes(int minutes);
+    // "Show now" (not saved): the away image regardless of input, to check its look.
+    bool awayTest() const noexcept { return awayDetector_.test(); }
+    void setAwayTest(bool on);
+    // Away by the rules (whether or not there is an away image), and since when (the last
+    // input; in this process's wall-clock time, zero when there was none).
+    bool away() const noexcept { return awayDetector_.away(); }
+    juce::Time awaySince() const;
+    // The away image is what shows (instead of the image).
+    bool showingAway() const noexcept { return showingAway_; }
+    std::size_t awayAnimationFrames() const noexcept { return away_.frames.size(); }
+    // Input EZM sees itself (the control surface's buttons and faders): present at once.
+    void noteActivity();
+
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
     void setSource(VirtualCamera::Source source);
     // Browser video: the server's state for the menu ("connected, 30 fps", ...), the code
@@ -147,14 +173,28 @@ public:
     const juce::Image& shownFrame() const noexcept { return tickerShowing_ ? composed_ : baseFrame(); }
     juce::uint64 shownSerial() const noexcept { return shownSerial_; }
     // An image is loaded (else the idle frame shows, without browser video).
-    bool hasImageFrame() const noexcept { return frame_.isValid(); }
+    bool hasImageFrame() const noexcept { return image_.frame.isValid(); }
 
     bool showingBrowserVideo() const noexcept { return showingBrowser_; }
     // The animated GIF's frame count (0: a still image, or its frames are still loading).
-    std::size_t animationFrames() const noexcept { return animFrames_.size(); }
+    std::size_t animationFrames() const noexcept { return image_.frames.size(); }
     double browserFps() const;
 
 private:
+    // A chosen image (the image, the away image): the file, as loaded, at the camera's size,
+    // and an animated GIF's frames and when each shows.
+    struct Picture
+    {
+        juce::File file;
+        juce::Image source; // the loaded image
+        juce::Image frame;  // as the camera shows it (null: none)
+        std::vector<juce::Image> frames;
+        anim::Timeline timeline;
+        std::chrono::steady_clock::time_point start; // when it began to play
+        std::size_t index = 0;                       // the frame in `frame`
+        std::shared_ptr<std::atomic<bool>> cancel;   // the loading job's; set when it is no longer wanted
+    };
+
     void timerCallback() override;
     void rebuildFrame();
     void publish();
@@ -163,10 +203,17 @@ private:
     void updateBrowserServer();
     void pollBrowser();
     void shownChanged();
-    void loadAnimation();
-    void stopAnimation();
-    void advanceAnimation();
-    const juce::Image& baseFrame() const noexcept { return showingBrowser_ ? browserFrame_ : frame_; }
+    static juce::Image loadImage(const juce::File& file);
+    void renderPicture(Picture& picture);
+    void loadAnimation(Picture& picture);
+    void stopAnimation(Picture& picture);
+    void advanceAnimation(Picture& picture);
+    bool shows(const Picture& picture) const noexcept;
+    void updateAway(bool poll);
+    const juce::Image& baseFrame() const noexcept
+    {
+        return showingAway_ ? away_.frame : showingBrowser_ ? browserFrame_ : image_.frame;
+    }
     void configureTicker();
     void updateTicker();
     void hideTicker();
@@ -177,21 +224,20 @@ private:
     bool enabled_ = false;
     bool busy_ = false;
     juce::String lastError_;
-    juce::File imageFile_;
     VirtualCamera::Fit fit_ = VirtualCamera::Fit::Fill;
     bool mirror_ = false;
-    juce::Image source_;  // the loaded image
-    juce::Image frame_;   // the image as the camera shows it (null: idle)
+    Picture image_;       // its frame null: the idle frame
     bool dirty_ = true;   // what the camera shows changed, not published yet
     juce::uint64 shownSerial_ = 1;
     juce::uint32 lastHeartbeat_ = 0;
 
-    // Animated GIF (image source): the frames at the camera's size and when each shows.
-    std::vector<juce::Image> animFrames_;
-    anim::Timeline animTimeline_;
-    std::chrono::steady_clock::time_point animStart_; // when the current image was chosen
-    std::size_t animIndex_ = 0;                       // the frame in frame_
-    std::shared_ptr<std::atomic<bool>> animCancel_;   // the loading job's; set when it is no longer wanted
+    // Away: the image, the state, and when the session's idle time was last asked.
+    Picture away_;
+    away::Detector awayDetector_;
+    bool showingAway_ = false; // away_.frame rather than the image or browser video
+    juce::uint32 awayLastPoll_ = 0;
+
+    // Animated GIFs are composed and scaled here.
     juce::ThreadPool animLoader_{ juce::ThreadPoolOptions{}.withThreadName("EZM Camera GIF").withNumberOfThreads(1).withDesiredThreadPriority(
         juce::Thread::Priority::low) };
 
