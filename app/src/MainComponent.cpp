@@ -5,6 +5,7 @@
 #include "BuildInfo.h"
 #include "LevelMeter.h"
 #include "AwaySettings.h"
+#include "OverlaySettings.h"
 #include "TickerSettings.h"
 
 #include <EzmTheme.h>
@@ -54,6 +55,7 @@ CameraPreviewState previewState(const CameraOutput& camera)
         state.label = (image ? imageLabel : juce::String("Idle frame")) + dot + "no browser video";
     else
         state.label = image ? imageLabel : "Idle frame" + dot + "no image";
+    if (camera.showingOverlay()) state.label << dot << "overlay";
     if (camera.ticker() && camera.tickerMessages() > 0) state.label << dot << "ticker";
     if (camera.busy()) state.label = "Setting up...";
     else if (camera.lastError().isNotEmpty()) state.label = "Error: " + camera.lastError(); // (not describe(): it reads the registry)
@@ -1315,6 +1317,9 @@ void MainComponent::showCameraMenu()
     menu.addItem("Fit (black bars)", true, camera_.fit() == Fit::Fit, [this] { camera_.setFit(Fit::Fit); });
     menu.addItem("Mirror (flip left-right)", true, camera_.mirror(), [this] { camera_.setMirror(!camera_.mirror()); });
     menu.addSeparator();
+    menu.addItem("Overlay", true, camera_.overlayOn(), [this] { camera_.setOverlayOn(!camera_.overlayOn()); });
+    menu.addItem("Overlay settings...", [this] { showOverlaySettings(); });
+    menu.addSeparator();
     menu.addItem("Ticker", true, camera_.ticker(), [this] { camera_.setTicker(!camera_.ticker()); });
     menu.addItem("Ticker settings...", [this] { showTickerSettings(); });
     menu.addSeparator();
@@ -1345,6 +1350,17 @@ void MainComponent::showAwaySettings()
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned(new AwaySettings(camera_));
     options.dialogTitle = "Away image";
+    options.dialogBackgroundColour = kBackground;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
+}
+
+void MainComponent::showOverlaySettings()
+{
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new OverlaySettings(camera_));
+    options.dialogTitle = "Overlay";
     options.dialogBackgroundColour = kBackground;
     options.useNativeTitleBar = true;
     options.resizable = false;

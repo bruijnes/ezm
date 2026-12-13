@@ -40,6 +40,8 @@ target_sources(EZM PRIVATE
     src/TickerSettings.cpp
     src/Away.cpp
     src/AwaySettings.cpp
+    src/Overlay.cpp
+    src/OverlaySettings.cpp
     src/AnimatedImage.cpp
     src/GifCompose.cpp
     src/BrowserVideo.cpp
@@ -103,7 +105,9 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/AnimatedImageTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/TickerTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/AwayTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/OverlayTests.cpp
     src/Away.cpp
+    src/Overlay.cpp
     src/Ticker.cpp
     src/AnimatedImage.cpp
     src/GifCompose.cpp

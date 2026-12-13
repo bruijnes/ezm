@@ -59,6 +59,7 @@ private:
     void showBrowserExtensionHelp();
     void showTickerSettings();
     void showAwaySettings();
+    void showOverlaySettings();
     void setPreviewShown(bool shown); // saved in the settings
     void updateStatus();
 
