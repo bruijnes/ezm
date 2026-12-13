@@ -23,8 +23,8 @@ private:
     void updateTokenHint();
 
     CameraOutput& camera_;
-    juce::Label portalLabel_, tokenLabel_, standardLabel_, speedLabel_, statusLabel_, status_, updated_, hint_;
+    juce::Label portalLabel_, tokenLabel_, standardLabel_, hoursLabel_, speedLabel_, statusLabel_, status_, updated_, hint_;
     juce::TextEditor portal_, token_, standard_;
-    juce::ComboBox speed_;
+    juce::ComboBox hours_, speed_;
     juce::TextButton save_{ "Save" }, forget_{ "Forget token" }, close_{ "Close" };
 };

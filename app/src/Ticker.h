@@ -56,8 +56,14 @@ struct Parsed
 // each cut to kMaxTextLength characters.
 Parsed parse(const juce::String& json);
 
-// The messages to show at `now`: not expired, in the portal's order.
-std::vector<Message> active(const std::vector<Message>& messages, juce::Time now);
+// The messages to show at `now`: not expired and, with maxAgeHours > 0, posted at most that
+// many hours ago (a message without a creation time is kept), in the portal's order.
+std::vector<Message> active(const std::vector<Message>& messages, juce::Time now, int maxAgeHours = 0);
+
+// How long the ticker shows a message after it was posted: the choices (0: until the
+// portal removes it or it expires), and the default.
+inline constexpr int kMaxAgeChoices[] = { 1, 4, 12, 24, 48, 0 };
+inline constexpr int kDefaultMaxAgeHours = 24;
 juce::StringArray texts(const std::vector<Message>& messages);
 
 enum class Speed

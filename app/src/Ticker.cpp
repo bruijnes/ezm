@@ -103,11 +103,16 @@ Parsed parse(const juce::String& json)
     return result;
 }
 
-std::vector<Message> active(const std::vector<Message>& messages, juce::Time now)
+std::vector<Message> active(const std::vector<Message>& messages, juce::Time now, int maxAgeHours)
 {
     std::vector<Message> out;
-    for (const auto& m : messages)
-        if (!m.expires || *m.expires > now) out.push_back(m);
+    for (const auto& m : messages) {
+        if (m.expires && *m.expires <= now) continue;
+        if (maxAgeHours > 0 && m.created.toMilliseconds() != 0
+            && now - m.created >= juce::RelativeTime::hours(maxAgeHours))
+            continue;
+        out.push_back(m);
+    }
     return out;
 }
 

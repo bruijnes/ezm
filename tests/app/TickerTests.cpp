@@ -92,6 +92,21 @@ TEST_CASE("ticker: expired messages are left out")
     CHECK(ticker::active(p.messages, at("2026-12-12T12:00:00Z")).size() == 1); // expires at that instant
 }
 
+TEST_CASE("ticker: messages show for a set time after they were posted")
+{
+    const auto p = ticker::parse(R"({"messages":[
+        {"id":"old","text":"yesterday","created":"2026-12-11T09:00:00Z","expires":null},
+        {"id":"new","text":"this morning","created":"2026-12-12T08:00:00Z","expires":null},
+        {"id":"undated","text":"no time","expires":null}]})");
+    CHECK(p.ok && p.messages.size() == 3);
+    const auto now = at("2026-12-12T10:00:00Z");
+    CHECK(ticker::active(p.messages, now).size() == 3); // no limit
+    CHECK(ticker::texts(ticker::active(p.messages, now, 24)).joinIntoString("|") == "this morning|no time");
+    CHECK(ticker::active(p.messages, now, 2).size() == 1); // posted exactly 2 hours ago: gone
+    CHECK(ticker::active(p.messages, at("2026-12-12T09:59:59Z"), 2).size() == 2);
+    CHECK(ticker::active(p.messages, at("2026-12-12T09:00:00Z"), 24).size() == 2); // 24 h to the second
+}
+
 TEST_CASE("ticker: endpoint, speeds and band size")
 {
     CHECK(ticker::Feed::endpoint("https://discord.vic.ci") == "https://discord.vic.ci/api/ticker");

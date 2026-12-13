@@ -125,6 +125,9 @@ public:
     void forgetTickerToken();
     ticker::Speed tickerSpeed() const noexcept { return tickerSpeed_; }
     void setTickerSpeed(ticker::Speed speed);
+    // How long a portal message shows after it was posted, in hours (0: no limit).
+    int tickerHours() const noexcept { return tickerHours_; }
+    void setTickerHours(int hours);
     // A message of EZM's own, shown first in every round (empty: none).
     const juce::String& tickerStandard() const noexcept { return tickerStandard_; }
     void setTickerStandard(const juce::String& text);
@@ -254,6 +257,7 @@ private:
     bool tickerOn_ = false;
     juce::String tickerPortal_, tickerToken_, tickerStandard_;
     ticker::Speed tickerSpeed_ = ticker::Speed::Normal;
+    int tickerHours_ = ticker::kDefaultMaxAgeHours;
     ticker::Feed tickerFeed_;
     juce::uint64 tickerFeedSerial_ = 0;
     juce::uint32 tickerLastCheck_ = 0;    // when expiry was last looked at (ms counter; 0: look now)

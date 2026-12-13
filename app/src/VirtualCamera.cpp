@@ -44,6 +44,7 @@ constexpr const char* kTickerPortalKey = "tickerPortal";
 constexpr const char* kTickerTokenKey = "tickerToken"; // ticker::protectToken: encrypted for this user
 constexpr const char* kTickerSpeedKey = "tickerSpeed"; // "slow", "normal" or "fast"
 constexpr const char* kTickerStandardKey = "tickerStandard"; // shown first in every round
+constexpr const char* kTickerHoursKey = "tickerHours";       // a message shows this long after it was posted (0: no limit)
 constexpr const char* kAwayKey = "cameraAway";
 constexpr const char* kAwayImageKey = "cameraAwayImage";
 constexpr const char* kAwayMinutesKey = "cameraAwayMinutes";
@@ -460,6 +461,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
     tickerToken_ = ticker::unprotectToken(settings_.getValue(kTickerTokenKey));
     tickerSpeed_ = ticker::speedFromName(settings_.getValue(kTickerSpeedKey, "normal"));
     tickerStandard_ = settings_.getValue(kTickerStandardKey);
+    tickerHours_ = juce::jmax(0, settings_.getIntValue(kTickerHoursKey, ticker::kDefaultMaxAgeHours));
     configureTicker();
     image_.start = std::chrono::steady_clock::now();
     if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
@@ -751,6 +753,14 @@ void CameraOutput::forgetTickerToken()
     configureTicker();
 }
 
+void CameraOutput::setTickerHours(int hours)
+{
+    tickerHours_ = juce::jmax(0, hours);
+    settings_.setValue(kTickerHoursKey, tickerHours_);
+    settings_.saveIfNeeded();
+    tickerLastCheck_ = 0; // in the next round
+}
+
 void CameraOutput::setTickerSpeed(ticker::Speed speed)
 {
     tickerSpeed_ = speed;
@@ -800,7 +810,7 @@ void CameraOutput::updateTicker()
         tickerFeedSerial_ = serial;
         tickerLastCheck_ = nowMs == 0 ? 1 : nowMs;
         const auto texts = ticker::withStandard(
-            tickerStandard_, ticker::texts(ticker::active(tickerFeed_.snapshot().messages, juce::Time::getCurrentTime())));
+            tickerStandard_, ticker::texts(ticker::active(tickerFeed_.snapshot().messages, juce::Time::getCurrentTime(), tickerHours_)));
         if (texts != tickerTexts_) {
             tickerTexts_ = texts;
             // Rendered once; the strip on screen stays until it has scrolled out (Track).

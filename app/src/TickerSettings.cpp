@@ -34,13 +34,14 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
     setUpLabel(portalLabel_, "Portal");
     setUpLabel(tokenLabel_, "Access token");
     setUpLabel(standardLabel_, "Standard message");
+    setUpLabel(hoursLabel_, "Show messages");
     setUpLabel(speedLabel_, "Scroll speed");
     setUpLabel(statusLabel_, "Status");
     setUpLabel(status_, {}, false);
     setUpLabel(updated_, {});
     setUpLabel(hint_, {});
     hint_.setFont(juce::FontOptions(12.0f));
-    for (auto* l : { &portalLabel_, &tokenLabel_, &standardLabel_, &speedLabel_, &statusLabel_, &status_, &updated_, &hint_ }) addAndMakeVisible(*l);
+    for (auto* l : { &portalLabel_, &tokenLabel_, &standardLabel_, &hoursLabel_, &speedLabel_, &statusLabel_, &status_, &updated_, &hint_ }) addAndMakeVisible(*l);
 
     portal_.setText(camera_.tickerPortal(), false);
     portal_.setTextToShowWhenEmpty(ticker::kDefaultPortal, theme::textDim);
@@ -59,6 +60,21 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
     standard_.onReturnKey = [this] { save(); };
     standard_.onFocusLost = [this] { camera_.setTickerStandard(standard_.getText()); };
     addAndMakeVisible(standard_);
+
+    // How long a message from the portal stays in the ticker after it was posted.
+    for (const int hours : ticker::kMaxAgeChoices) {
+        const int id = hours == 0 ? 1000 : hours;
+        hours_.addItem(hours == 0 ? juce::String("Until removed in the portal")
+                                  : "For " + juce::String(hours) + (hours == 1 ? " hour" : " hours"),
+                       id);
+        if (hours == camera_.tickerHours()) hours_.setSelectedId(id, juce::dontSendNotification);
+    }
+    if (hours_.getSelectedId() == 0) hours_.setSelectedId(ticker::kDefaultMaxAgeHours, juce::dontSendNotification);
+    hours_.onChange = [this] {
+        const int id = hours_.getSelectedId();
+        camera_.setTickerHours(id == 1000 ? 0 : id);
+    };
+    addAndMakeVisible(hours_);
 
     speed_.addItem("Slow", 1);
     speed_.addItem("Normal", 2);
@@ -85,7 +101,7 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
     };
     for (auto* b : { &save_, &forget_, &close_ }) addAndMakeVisible(*b);
 
-    setSize(480, 270);
+    setSize(480, 304);
     timerCallback();
     startTimer(500);
 }
@@ -157,6 +173,9 @@ void TickerSettings::resized()
     r = row();
     standardLabel_.setBounds(r.removeFromLeft(labelWidth));
     standard_.setBounds(r);
+    r = row();
+    hoursLabel_.setBounds(r.removeFromLeft(labelWidth));
+    hours_.setBounds(r.removeFromLeft(220));
     r = row();
     speedLabel_.setBounds(r.removeFromLeft(labelWidth));
     speed_.setBounds(r.removeFromLeft(140));
