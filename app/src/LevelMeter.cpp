@@ -21,13 +21,29 @@ juce::Colour zoneColour(meter::Zone zone)
     return ezm::theme::meterRed;
 }
 
+double gPeakHold = meter::kDefaultPeakHoldSeconds; // message thread only
+
+juce::String holdName(double seconds)
+{
+    return seconds <= 0.0 ? juce::String("until clicked") : juce::String(seconds, 1) + " s";
+}
+
 } // namespace
 
 PeakReadout::PeakReadout()
 {
     setOpaque(true);
     setRepaintsOnMouseActivity(false);
-    setTooltip("Highest peak of the last 0.8 s (dBFS)");
+}
+
+juce::String PeakReadout::getTooltip()
+{
+    // What the owner set (e.g. pre/post) follows the part about the hold.
+    const auto hold = LevelMeter::peakHold();
+    const auto more = SettableTooltipClient::getTooltip();
+    return (hold <= 0.0 ? juce::String("Highest peak since the meter was last clicked")
+                        : "Highest peak of the last " + holdName(hold))
+           + " (dBFS). " + (more.isNotEmpty() ? more + " " : juce::String()) + "Right click: peak hold.";
 }
 
 void PeakReadout::setDb(float db)
@@ -44,8 +60,12 @@ juce::Colour PeakReadout::colourFor(int tenths)
     return zoneColour(meter::zoneOf(static_cast<float>(tenths) / 10.0f));
 }
 
-void PeakReadout::mouseDown(const juce::MouseEvent&)
+void PeakReadout::mouseDown(const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu()) {
+        if (onMenu) onMenu();
+        return;
+    }
     if (onClick) onClick();
 }
 
@@ -62,6 +82,23 @@ LevelMeter::LevelMeter(Orientation orientation, int channels) : orientation_(ori
     setOpaque(true);
     setRepaintsOnMouseActivity(false);
     readout_.onClick = [this] { onClick ? onClick() : resetClip(); };
+    readout_.onMenu = [this] { showPeakHoldMenu(*this); };
+}
+
+double LevelMeter::peakHold() noexcept { return gPeakHold; }
+
+void LevelMeter::setPeakHold(double seconds) { gPeakHold = std::max(seconds, 0.0); }
+
+void LevelMeter::showPeakHoldMenu(juce::Component& target)
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Peak hold (all meters)");
+    for (const double s : meter::kPeakHoldChoices)
+        menu.addItem(s <= 0.0 ? juce::String("Until clicked") : holdName(s), true, std::abs(s - gPeakHold) < 1e-6, [s] {
+            setPeakHold(s);
+            if (onPeakHoldChosen) onPeakHoldChosen(s);
+        });
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target));
 }
 
 void LevelMeter::setNumChannels(int channels)
@@ -83,6 +120,7 @@ void LevelMeter::updateAt(double nowSeconds, float peakLeft, float peakRight)
 {
     const double elapsed = lastTime_ < 0.0 ? 0.0 : nowSeconds - lastTime_;
     lastTime_ = nowSeconds;
+    for (auto& m : meters_) m.ballistics.holdSeconds = gPeakHold;
     meters_[0].ballistics.update(peakLeft, elapsed);
     if (channels_ > 1) meters_[1].ballistics.update(peakRight, elapsed);
     refresh();
@@ -90,7 +128,11 @@ void LevelMeter::updateAt(double nowSeconds, float peakLeft, float peakRight)
 
 void LevelMeter::resetClip()
 {
-    for (auto& m : meters_) m.ballistics.clipped = false;
+    for (auto& m : meters_) {
+        m.ballistics.clipped = false;
+        m.ballistics.window = {};
+        m.ballistics.peakDb = meter::kSilenceDb;
+    }
     refresh();
 }
 
@@ -114,7 +156,11 @@ bool LevelMeter::clipped() const noexcept
     return false;
 }
 
-void LevelMeter::mouseDown(const juce::MouseEvent&) { onClick ? onClick() : resetClip(); }
+void LevelMeter::mouseDown(const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu()) showPeakHoldMenu(*this);
+    else onClick ? onClick() : resetClip();
+}
 
 void LevelMeter::refresh()
 {

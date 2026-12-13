@@ -476,10 +476,9 @@ private:
             : "Pre-fader: the input as it arrives, before trim, inserts and fader (set the preamp's gain "
               "with this). Click: show the level after the fader (post).";
         for (auto* c : std::initializer_list<juce::SettableTooltipClient*>{ &meter_, &inputMeter_, &meterMode_ })
-            c->setTooltip(tip);
+            c->setTooltip(tip + " Right click: peak hold.");
         for (auto* r : { &meter_.readout(), &inputMeter_.readout() })
-            r->setTooltip(juce::String("Highest peak of the last 0.8 s (dBFS), ") + (meterPost_ ? "post" : "pre")
-                          + "-fader. Click: switch.");
+            r->setTooltip(juce::String(meterPost_ ? "Post" : "Pre") + "-fader. Click: switch.");
     }
 
     void setupToggle(juce::TextButton& b, juce::Colour on, std::function<void()> onClick)
@@ -852,7 +851,7 @@ public:
         mute_.onClick = [this] { state().mute.store(mute_.getToggleState()); };
         addAndMakeVisible(mute_);
         meter_.setNumChannels(graph.node(id)->numChannels > 1 ? 2 : 1);
-        meter_.setTooltip("Output level (click to clear the clip lights)");
+        meter_.setTooltip("Output level (click to clear the clip lights and the held peak; right click: peak hold)");
         addAndMakeVisible(meter_);
         addAndMakeVisible(meter_.readout());
         syncFromState();
@@ -949,6 +948,11 @@ MainComponent::MainComponent() : preview_([this] { return previewState(camera_);
     addAndMakeVisible(viewport_);
 
     faderMaxDb_ = static_cast<float>(host_.settings().getDoubleValue("faderMaxDb", 10.0));
+    LevelMeter::setPeakHold(host_.settings().getDoubleValue("meterPeakHold", meter::kDefaultPeakHoldSeconds));
+    LevelMeter::onPeakHoldChosen = [this](double seconds) {
+        host_.settings().setValue("meterPeakHold", seconds);
+        host_.settings().saveIfNeeded();
+    };
     surfaceLink_.surface().setFaderMaxDb(faderMaxDb_);
     host_.onSessionRebuilt = [this] { rebuildStrips(); };
     surfaceLink_.surface().setMasterOutput(host_.monitorOutput());
@@ -963,6 +967,7 @@ MainComponent::MainComponent() : preview_([this] { return previewState(camera_);
 MainComponent::~MainComponent()
 {
     host_.onSessionRebuilt = nullptr;
+    LevelMeter::onPeakHoldChosen = nullptr;
 }
 
 void MainComponent::setMicLoopGuard(ezm::NodeId strip, bool enabled)

@@ -93,6 +93,25 @@ TEST_CASE("meter: instant attack, 20 dB/s release, the same at any tick rate")
     }
 }
 
+TEST_CASE("meter: the peak hold is choosable, also until reset")
+{
+    meter::Ballistics b;
+    b.holdSeconds = 1.5;
+    b.update(dbToGain(-6.0f), 0.0);
+    auto held = run(b, meter::kSilenceDb, 1.4, 60.0);
+    CHECK_NEAR(held.peakDb, -6.0, 1e-3);
+    auto gone = run(b, meter::kSilenceDb, 1.6, 60.0);
+    CHECK(gone.peakDb == meter::kSilenceDb);
+
+    meter::Ballistics forever;
+    forever.holdSeconds = 0.0;
+    forever.update(dbToGain(-6.0f), 0.0);
+    auto still = run(forever, -40.0f, 600.0, 30.0);
+    CHECK_NEAR(still.peakDb, -6.0, 1e-3);
+    still.update(dbToGain(-3.0f), 0.1); // a higher one replaces it
+    CHECK_NEAR(still.peakDb, -3.0, 1e-3);
+}
+
 TEST_CASE("meter: the peak is the highest of the last 0.8 s and leaves exactly then")
 {
     meter::PeakWindow w;
@@ -176,6 +195,8 @@ TEST_CASE("meter: the readout in tenths of a dB, -inf for silence")
 
 TEST_CASE("meter: the readout shows the higher channel and changes only by 0.1 dB")
 {
+    const double hold = LevelMeter::peakHold();
+    LevelMeter::setPeakHold(0.8);
     LevelMeter m(LevelMeter::Orientation::Vertical, 2);
     m.setSize(14, 300);
     CHECK(m.readout().text() == "-inf");
@@ -198,6 +219,7 @@ TEST_CASE("meter: the readout shows the higher channel and changes only by 0.1 d
     mono.setSize(80, 6);
     mono.updateAt(0.0, dbToGain(-24.0f), dbToGain(-1.0f));
     CHECK(mono.readout().text() == "-24.0");
+    LevelMeter::setPeakHold(hold);
 }
 
 TEST_CASE("meter: clip latches at -0.1 dBFS until it is reset")

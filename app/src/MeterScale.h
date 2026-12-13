@@ -23,9 +23,13 @@ inline constexpr float kClipDb = -0.1f;
 inline constexpr float kSilenceDb = -100.0f; // what silence reads as
 
 // Ballistics: an instant attack, a release of 20 dB per second. The peak marker and the
-// readout show the highest sample peak of the last 0.8 s.
+// readout show the highest sample peak of the last few seconds: the peak hold, which the
+// person chooses (kPeakHoldChoices; 0 holds until the meter is reset). A Ballistics on its
+// own holds kPeakWindowSeconds.
 inline constexpr float kReleaseDbPerSecond = 20.0f;
 inline constexpr double kPeakWindowSeconds = 0.8;
+inline constexpr double kPeakHoldChoices[] = { 0.8, 1.5, 3.0, 0.0 };
+inline constexpr double kDefaultPeakHoldSeconds = 1.5;
 
 enum class Zone { Green, Yellow, Orange, Red };
 
@@ -81,21 +85,23 @@ inline int litSegments(const std::vector<Segment>& segments, float db) noexcept
     return n;
 }
 
-// The highest of the peaks added in the last kPeakWindowSeconds: a true sliding window,
-// not a decay. add() takes a peak and the seconds since the previous add(); a peak counts
-// until exactly kPeakWindowSeconds after it was added. Only the peaks that can still become
-// the maximum are kept (each lower than the one before it), so a few entries at most.
+// The highest of the peaks added in the last `window` seconds: a true sliding window, not
+// a decay. add() takes a peak and the seconds since the previous add(); a peak counts until
+// exactly `window` seconds after it was added (window <= 0: for good). Only the peaks that
+// can still become the maximum are kept (each lower than the one before it), so a few
+// entries at most.
 class PeakWindow
 {
 public:
-    void add(float db, double seconds)
+    void add(float db, double seconds, double window = kPeakWindowSeconds)
     {
         now_ += std::max(seconds, 0.0);
         while (!entries_.empty() && entries_.back().db <= db) entries_.pop_back();
         entries_.push_back({ now_, db });
         // The newest entry is always younger than the window, so the queue never empties.
         // The margin absorbs the rounding of the summed tick times.
-        while (now_ - entries_.front().time >= kPeakWindowSeconds - 1e-9) entries_.pop_front();
+        if (window > 0.0)
+            while (now_ - entries_.front().time >= window - 1e-9) entries_.pop_front();
     }
 
     float maxDb() const noexcept { return entries_.empty() ? kSilenceDb : entries_.front().db; }
@@ -116,8 +122,9 @@ private:
 struct Ballistics
 {
     float levelDb = kSilenceDb;
-    float peakDb = kSilenceDb; // the highest sample peak of the last kPeakWindowSeconds
+    float peakDb = kSilenceDb; // the highest sample peak of the last holdSeconds
     bool clipped = false;
+    double holdSeconds = kPeakWindowSeconds; // 0: hold until reset
     PeakWindow window;
 
     void update(float peakGain, double seconds)
@@ -125,7 +132,7 @@ struct Ballistics
         seconds = std::max(seconds, 0.0);
         const float in = gainToDb(peakGain);
         levelDb = in >= levelDb ? in : std::max(in, levelDb - kReleaseDbPerSecond * static_cast<float>(seconds));
-        window.add(in, seconds);
+        window.add(in, seconds, holdSeconds);
         peakDb = window.maxDb();
         if (in >= kClipDb) clipped = true;
     }
