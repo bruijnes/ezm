@@ -21,6 +21,7 @@ juce_add_gui_app(EZM
     COMPANY_NAME "Deep Media"
     BUNDLE_ID "nl.dpmd.ezm"
     ICON_BIG "${PROJECT_SOURCE_DIR}/assets/icon/ezm.svg")
+ezm_refresh_version_resource(EZM)
 
 target_sources(EZM PRIVATE
     src/Main.cpp

@@ -85,8 +85,9 @@ ImageMagick (`convert`) is optional: it draws the wizard images from EZM's icon.
 
 The driver package (`--driver-dir`) is the output of the driver build
 (`driver\EZMVirtualAudio\x64\Release\package\` and `package.cer`, see `driver/README.md`).
-The version comes from `project(EZM VERSION ...)` in `CMakeLists.txt`, the build stamp
-from the checkout (`git log`) or `--build "<stamp>"`. The installer is written to
+The version is EZM.exe's own (`0.2.<build>`, the build number being the number of commits:
+see `CMakeLists.txt`; make the source zip for a Windows build with `tools/source-archive.sh`),
+or `--version`; the build stamp comes from the checkout (`git log`) or `--build "<stamp>"`. The installer is written to
 `installer/out/` (or `--out <dir>`).
 
 The installer is not code-signed: Windows SmartScreen warns on first runs until it is

@@ -1,6 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 cmake_minimum_required(VERSION 3.22)
-project(EZM VERSION 0.2.0 LANGUAGES C CXX)
+
+# Version 0.2.<build>: the build number is the number of commits on main, so every build
+# from a newer commit has a higher version. From a source archive (tools/source-archive.sh)
+# it is in the file BUILD_NUMBER; from a checkout git counts it; else -DEZM_BUILD_NUMBER.
+set(EZM_VERSION_BASE 0.2)
+if(NOT DEFINED EZM_BUILD_NUMBER)
+    set(EZM_BUILD_NUMBER 0)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/BUILD_NUMBER")
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/BUILD_NUMBER" EZM_BUILD_NUMBER LIMIT_COUNT 1 REGEX "^[0-9]+$")
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        find_package(Git QUIET)
+        if(GIT_FOUND)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" rev-list --count HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                            OUTPUT_VARIABLE EZM_BUILD_NUMBER OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        endif()
+    endif()
+    if(NOT EZM_BUILD_NUMBER MATCHES "^[0-9]+$")
+        set(EZM_BUILD_NUMBER 0)
+    endif()
+endif()
+project(EZM VERSION ${EZM_VERSION_BASE}.${EZM_BUILD_NUMBER} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,6 +81,7 @@ if(EZM_BUILD_TESTS)
 endif()
 
 if(EZM_BUILD_APP)
+    include(cmake/VersionResource.cmake)
     add_subdirectory(app)
 endif()
 

@@ -15,6 +15,7 @@
 # Options:
 #   --driver-dir <dir>  EZMVirtualAudio.inf/.sys/.cat and package.cer: adds the optional
 #                       driver component (left out without it)
+#   --version <x.y.z>   the version (default: EZM.exe's own, else 0.2.<commits> of this checkout)
 #   --build "<stamp>"   build stamp for the registry ("2026-12-11 10:00 abc1234"); default:
 #                       the commit date and hash of this checkout
 #   --out <dir>         where the installer goes (default: installer/out)
@@ -22,7 +23,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
-build_dir="" config="Release" from_dir="" driver_dir="" stamp="" out="$here/out"
+build_dir="" config="Release" from_dir="" driver_dir="" stamp="" version="" out="$here/out"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -31,16 +32,15 @@ while [ $# -gt 0 ]; do
         --from-dir) from_dir="$2"; shift 2 ;;
         --driver-dir) driver_dir="$2"; shift 2 ;;
         --build) stamp="$2"; shift 2 ;;
+        --version) version="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
-        -h|--help) sed -n '5,21p' "$0"; exit 0 ;;
+        -h|--help) sed -n '5,22p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 command -v makensis >/dev/null || { echo "makensis not found (Debian/Ubuntu: apt install nsis)" >&2; exit 1; }
 
-version="$(sed -n 's/^project(EZM VERSION \([0-9.]*\).*/\1/p' "$repo/CMakeLists.txt")"
-[ -n "$version" ] || { echo "no version in CMakeLists.txt" >&2; exit 1; }
 if [ -z "$stamp" ]; then
     stamp="$(git -C "$repo" log -1 --date=format:'%Y-%m-%d %H:%M' --format='%cd %h' 2>/dev/null || true)"
 fi
@@ -60,6 +60,16 @@ else
     echo "give --build-dir or --from-dir" >&2; exit 2
 fi
 for f in "$exe" "$cam" "$drvtool"; do [ -f "$f" ] || { echo "missing: $f" >&2; exit 1; }; done
+
+# The version EZM.exe was built as (its version resource), so that installer and app agree.
+if [ -z "$version" ] && command -v strings >/dev/null; then
+    version="$(strings -el "$exe" | grep -A1 -x FileVersion | sed -n 2p | tr -d '\r')"
+fi
+if [ -z "$version" ]; then
+    base="$(sed -n 's/^set(EZM_VERSION_BASE \([0-9.]*\)).*/\1/p' "$repo/CMakeLists.txt")"
+    version="$base.$(git -C "$repo" rev-list --count HEAD)"
+fi
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: '$version'" >&2; exit 1; }
 for d in "$ext" "$strip" "$arena"; do [ -d "$d" ] || { echo "missing: $d" >&2; exit 1; }; done
 
 stage="$out/stage"

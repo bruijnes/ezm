@@ -3,7 +3,7 @@
 ;
 ; EZM installer (NSIS 3, Modern UI 2, x64). Built by installer/build-installer.sh, which
 ; collects the Release artefacts into a staging tree and passes:
-;   VERSION     "0.2.0" (CMake project version)
+;   VERSION     "0.2.23" (EZM.exe's version: 0.2.<number of commits>)
 ;   BUILD       "2026-12-11 10:00 abc1234" (commit date and hash), may be empty
 ;   STAGE       the staging tree: app\ (EZM.exe, EZMCamera.dll, browser-extension\,
 ;               ezm-driver-install.exe), vst3\ (the bundles), docs\, ezm.ico, *.bmp,

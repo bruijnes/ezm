@@ -12,6 +12,7 @@ juce_add_plugin(EZMArenaVoice
     NEEDS_MIDI_OUTPUT FALSE
     VST3_CATEGORIES Fx Pitch Shift
     COPY_PLUGIN_AFTER_BUILD FALSE)
+ezm_refresh_version_resource(EZMArenaVoice)
 
 target_include_directories(EZMArenaVoice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 target_sources(EZMArenaVoice PRIVATE ArenaVoicePlugin.cpp)

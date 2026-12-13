@@ -12,6 +12,7 @@ juce_add_plugin(EZMVoiceStrip
     NEEDS_MIDI_OUTPUT FALSE
     VST3_CATEGORIES Fx Restoration Dynamics EQ
     COPY_PLUGIN_AFTER_BUILD FALSE)
+ezm_refresh_version_resource(EZMVoiceStrip)
 
 target_include_directories(EZMVoiceStrip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 target_sources(EZMVoiceStrip PRIVATE VoiceStripPlugin.cpp)
