@@ -47,6 +47,9 @@ public:
         return y;
     }
     void reset() noexcept { z1 = z2 = 0.0f; }
+    // Takes another filter's coefficients and keeps this one's state: a parameter change
+    // while audio runs then does not restart the filter from zero (no click).
+    void setCoefficients(const Biquad& o) noexcept { b0 = o.b0; b1 = o.b1; b2 = o.b2; a1 = o.a1; a2 = o.a2; }
     double magnitudeDb(double fs, double hz) const noexcept; // frequency response, for tests
 
 private:

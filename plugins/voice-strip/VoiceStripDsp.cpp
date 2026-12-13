@@ -170,7 +170,7 @@ void VoiceGate::prepare(double fs, int numChannels)
     channels_ = std::clamp(numChannels, 1, 2);
     for (int ch = 0; ch < 2; ++ch) {
         hp_[ch] = Biquad::highpass(fs, 100.0, 0.7071);
-        for (auto& lp : lp_[ch]) lp = Biquad::lowpass(fs, 3000.0, 0.7071);
+        for (auto& lp : lp_[ch]) lp = Biquad::lowpass(fs, 8000.0, 0.7071);
     }
     rmsCoef_ = 1.0f - std::exp(-1.0f / static_cast<float>(fs * 0.003));
     confirmSamples_ = std::max(1, static_cast<int>(fs * 0.0005));
@@ -260,6 +260,8 @@ void VoiceStrip::prepare(double sampleRate, int numChannels)
     studio_->prepare(fs_, static_cast<int>(channels_.size()));
     gateDelay_.assign(static_cast<std::size_t>(VoiceClean::kLatency + 1), 1.0f);
     gateDelayPos_ = 0;
+    gateDelayApplied_ = -1;
+    limHold_ = 0;
     lowCutApplied_ = -1.0f;
     for (float& e : eqApplied_) e = -99.0f;
     expander_ = 1.0f;
@@ -280,16 +282,16 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
 
     // Filters that follow parameters (recomputed only on change).
     if (p.lowCutHz != lowCutApplied_) {
-        for (auto& c : channels_) c.lowCut = makeLowCut(fs_, p.lowCutHz);
+        for (auto& c : channels_) c.lowCut.setCoefficients(makeLowCut(fs_, p.lowCutHz));
         lowCutApplied_ = p.lowCutHz;
     }
     if (p.bodyDb != eqApplied_[0] || p.lowMidDb != eqApplied_[1] || p.presenceDb != eqApplied_[2] || p.airDb != eqApplied_[3]) {
         const auto eq = makeEq(fs_, p);
-        for (auto& c : channels_) {
-            c.body = eq.body;
-            c.lowMid = eq.lowMid;
-            c.presence = eq.presence;
-            c.air = eq.air;
+        for (auto& c : channels_) { // new coefficients, the filters' state carries on
+            c.body.setCoefficients(eq.body);
+            c.lowMid.setCoefficients(eq.lowMid);
+            c.presence.setCoefficients(eq.presence);
+            c.air.setCoefficients(eq.air);
         }
         eqApplied_[0] = p.bodyDb;
         eqApplied_[1] = p.lowMidDb;
@@ -304,6 +306,10 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
     const bool studio = p.studio && studio_->active();
     const int delaySize = static_cast<int>(gateDelay_.size());
     const int gateDelay = std::clamp(latencySamples() - kGateLookahead, 0, delaySize - 1);
+    if (gateDelay != gateDelayApplied_) { // mode switch: no stale gains from the other mode
+        std::fill(gateDelay_.begin(), gateDelay_.end(), expander_);
+        gateDelayApplied_ = gateDelay;
+    }
     auto gateGain = [&](int i) {
         const float g = gate_.process(io, i);
         if (gateDelay == 0) return g;
@@ -361,7 +367,8 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
     // harmonics stay below 10 kHz: no aliasing, no oversampling needed.
     const float warmth = 0.25f * std::clamp(p.warmth, 0.0f, 1.0f);
     const float ceiling = dbToGain(-1.0f);
-    const float limRelease = std::exp(-1.0f / static_cast<float>(fs_ * 0.050));
+    const float limRelease = std::exp(-1.0f / static_cast<float>(fs_ * 0.080));
+    const int limHold = static_cast<int>(fs_ * 0.012); // longer than a low voice's pitch period
     const float outGain = dbToGain(p.outputDb);
     float maxGr = 0.0f;
 
@@ -409,8 +416,17 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
             peak = std::max(peak, std::abs(v));
         }
 
-        // Peak limiter at -1 dBFS: instant attack (no overshoot), 50 ms release.
-        limiter_ = std::max(peak, limiter_ * limRelease);
+        // Peak limiter at -1 dBFS: instant attack (no overshoot), a 12 ms hold, then an
+        // 80 ms release: the gain does not follow the waveform within a pitch period
+        // (which would distort a low voice), it rides the syllable.
+        if (peak >= limiter_) {
+            limiter_ = peak;
+            limHold_ = limHold;
+        } else if (limHold_ > 0) {
+            --limHold_;
+        } else {
+            limiter_ = std::max(peak, limiter_ * limRelease);
+        }
         const float lg = limiter_ > ceiling ? ceiling / limiter_ : 1.0f;
         for (int ch = 0; ch < nch; ++ch) io[ch][i] *= lg;
     }

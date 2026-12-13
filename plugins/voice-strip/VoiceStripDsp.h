@@ -70,8 +70,8 @@ private:
 
 // Downward expander keyed on the voice band. Headphone bleed and keyboard clicks can
 // peak near -40 dBFS, the voice of the person at the microphone near -20: the level
-// decides, measured where a voice has its energy and clicks have little of theirs:
-// band-pass 100 Hz .. 3 kHz, then RMS over ~3 ms (a click of a few ms barely moves it),
+// decides, measured where a voice has its energy: band-pass 100 Hz .. 8 kHz (no rumble,
+// but s, f and sh still count), then RMS over ~3 ms (a click of a few ms barely moves it),
 // expressed as the peak of a sine with that RMS. Opens when that level stays above the
 // threshold for 0.5 ms, closes 5 dB lower (hysteresis) after a 150 ms hold, with a
 // 1 ms ramp up and a 200 ms ramp down (linear in dB). The caller applies the gain to a
@@ -89,7 +89,7 @@ public:
 private:
     double fs_ = 48000.0;
     int channels_ = 1;
-    Biquad hp_[2], lp_[2][2]; // per channel: 2nd order high-pass (rumble), 4th order low-pass (clicks)
+    Biquad hp_[2], lp_[2][2]; // per channel: 2nd order high-pass (rumble), 4th order low-pass
     float openLevel_ = 0.0f, closeLevel_ = 0.0f, floorGain_ = 1.0f; // squared levels; gain
     float meanSquare_ = 0.0f, rmsCoef_ = 0.0f, gain_ = 1.0f, attackStep_ = 0.0f, releaseFactor_ = 1.0f;
     int confirm_ = 0, confirmSamples_ = 0, hold_ = 0, holdSamples_ = 0;
@@ -108,7 +108,8 @@ public:
     // Response of the low cut and the EQ (no dynamics), for tests and displays.
     static double eqResponseDb(double sampleRate, const VoiceStripParams& p, double hz);
     // The expander's look-ahead: its gain is applied this many samples after it was
-    // measured (the Live denoiser's own delay; no extra latency).
+    // measured (the Live denoiser's own delay; no extra latency): 5.3 ms at 48 kHz, enough
+    // to open fully before a word; at 96 kHz only 2.7 ms, so onsets there open a little late.
     static constexpr int kGateLookahead = 256;
     float denoiseGain() const noexcept { return channels_.empty() ? 1.0f : channels_[0].denoiser.meanGain(); }
 
@@ -126,7 +127,7 @@ private:
     std::vector<Channel> channels_;
     VoiceGate gate_;
     std::vector<float> gateDelay_; // gate gains, delayed to line up with the cleaned signal
-    int gateDelayPos_ = 0;
+    int gateDelayPos_ = 0, gateDelayApplied_ = -1, limHold_ = 0;
     std::unique_ptr<VoiceClean> studio_;
     float lowCutApplied_ = -1.0f, eqApplied_[4] = { -99, -99, -99, -99 };
     float expander_ = 1.0f;
