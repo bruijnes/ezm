@@ -40,6 +40,8 @@ while [ $# -gt 0 ]; do
 done
 
 command -v makensis >/dev/null || { echo "makensis not found (Debian/Ubuntu: apt install nsis)" >&2; exit 1; }
+# Absolute: makensis resolves the paths in ezm.nsi from the script's own folder.
+mkdir -p "$out" && out="$(cd "$out" && pwd)"
 
 if [ -z "$stamp" ]; then
     stamp="$(git -C "$repo" log -1 --date=format:'%Y-%m-%d %H:%M' --format='%cd %h' 2>/dev/null || true)"

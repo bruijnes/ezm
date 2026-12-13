@@ -90,5 +90,7 @@ see `CMakeLists.txt`; make the source zip for a Windows build with `tools/source
 or `--version`; the build stamp comes from the checkout (`git log`) or `--build "<stamp>"`. The installer is written to
 `installer/out/` (or `--out <dir>`).
 
-The installer is not code-signed: Windows SmartScreen warns on first runs until it is
-signed (or has gained reputation).
+A hand-built installer is not code-signed: Windows SmartScreen warns on first runs until it
+is signed (or has gained reputation). GitHub Actions (`.github/workflows/build.yml`) builds
+the same installer, without the driver component, and signs it and the binaries in it
+through SignPath once that is set up: see `docs/CODE_SIGNING.md`.

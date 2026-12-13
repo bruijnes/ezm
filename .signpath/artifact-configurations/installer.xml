@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  SignPath artifact configuration "installer" (slug: installer) for the installer artefact
+  of .github/workflows/build.yml: a zip with EZM-Setup-<version>.exe (NSIS), built from the
+  binaries signed with the configuration "binaries". The installer's product version also
+  holds the build stamp ("0.2.<build> <date> <commit>"), so only its file version is
+  checked. See docs/CODE_SIGNING.md.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="EZM-Setup-*.exe" product-name="EZM" file-version="${version}" company-name="Deep Media">
+      <authenticode-sign hash-algorithm="sha256" description="EZM (Easy Mixer) setup" description-url="https://github.com/bruijnes/ezm" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

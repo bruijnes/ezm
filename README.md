@@ -40,6 +40,17 @@ JUCE 8.0.9 wordt automatisch gedownload (of gebruik `-DEZM_JUCE_DIR=<pad>`). Zon
 `EZM_ASIO_SDK_DIR` wordt EZM gebouwd zonder ASIO, alleen met WASAPI. De ASIO SDK is te
 downloaden bij Steinberg en wordt gebruikt onder de GPLv3-optie.
 
+### GitHub Actions en code signing
+
+`.github/workflows/build.yml` bouwt op GitHub (Windows-runner) EZM, de plugins en de tests,
+draait de tests en maakt de installer `EZM-Setup-<versie>.exe` (zonder het optionele
+driveronderdeel). Een tag `v0.2.<build>` levert een GitHub-release op. Ondertekenen loopt
+via SignPath zodra dat is ingesteld; zie [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) voor
+het code signing policy, de privacyverklaring en de instellingen.
+
+Code signing policy: free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/).
+
 ## Licentie
 
 EZM is free software: je mag het verspreiden en aanpassen onder de voorwaarden van de

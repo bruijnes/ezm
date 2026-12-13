@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  SignPath artifact configuration "binaries" (slug: binaries) for the artefact
+  "ezm-sign-request" of .github/workflows/build.yml: a zip with EZM's own binaries.
+  The plugins' binaries (in the .vst3 bundles: Contents/x86_64-win/<name>.vst3) are in it
+  as EZMVoiceStrip.dll and EZMArenaVoice.dll; the workflow puts them back afterwards.
+  Each file must name the product EZM (the plugins: their own names) and carry the version
+  the workflow passes as the parameter "version" (0.2.<build>). See docs/CODE_SIGNING.md.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="EZM" product-version="${version}" file-version="${version}" company-name="Deep Media">
+      <include path="EZM.exe" />
+      <include path="EZMCamera.dll" />
+      <include path="ezm-driver-install.exe" />
+      <include path="EZMVoiceStrip.dll" product-name="EZM Voice Strip" />
+      <include path="EZMArenaVoice.dll" product-name="EZM Arena Voice" />
+      <for-each>
+        <authenticode-sign hash-algorithm="sha256" description="EZM (Easy Mixer)" description-url="https://github.com/bruijnes/ezm" />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

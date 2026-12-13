@@ -15,6 +15,7 @@ add_library(EZMCamera SHARED
 target_include_directories(EZMCamera PRIVATE include ${PROJECT_SOURCE_DIR}/core/include)
 target_link_libraries(EZMCamera PRIVATE mfplat mfuuid mf mfsensorgroup advapi32 ole32 propsys)
 target_compile_definitions(EZMCamera PRIVATE UNICODE _UNICODE)
+ezm_add_version_resource(EZMCamera "EZM Camera media source")
 if(MSVC)
     target_compile_options(EZMCamera PRIVATE /W4 /permissive- /EHsc)
     # Loaded into system services: no dependency on the VC++ runtime being installed.

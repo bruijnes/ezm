@@ -1,0 +1,423 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Deep Media
+#
+# Builds EZM on GitHub-hosted runners, from the sources up to the installer:
+#
+#   build           Windows, MSVC: EZM.exe, EZMCamera.dll, both VST3 plugins,
+#                   ezm-driver-install.exe and the tests; runs the tests. Artefact
+#                   "ezm-unsigned": the folder installer/build-installer.sh --from-dir takes.
+#   sign-binaries   SignPath: signs the five binaries (artefact "ezm-signed").
+#   installer       Linux, NSIS: EZM-Setup-<version>.exe from the signed binaries, or from
+#                   the unsigned ones while signing is not set up.
+#   sign-installer  SignPath: signs the installer.
+#   release         On a tag v<version>: a GitHub pre-release with the installer.
+#
+# Signing (docs/CODE_SIGNING.md) runs only when the repository has the secret
+# SIGNPATH_API_TOKEN and the variables SIGNPATH_ORGANIZATION_ID and SIGNPATH_PROJECT_SLUG,
+# and not for pull requests. Tags use the signing policy "release-signing" (each request
+# approved by hand on SignPath.io), everything else "test-signing".
+#
+# The version is 0.2.<number of commits> (CMakeLists.txt), so the checkout needs the full
+# history. A tag must be named after the version of its commit: v0.2.<build>.
+#
+# The EZM Virtual Audio driver is not built here: a kernel driver needs Microsoft's
+# attestation signing, which SignPath cannot give. Installers from this workflow leave
+# out its (optional) component.
+#
+# Runs on GitHub only: Forgejo reads .forgejo/workflows and ignores this directory.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Every commit on main is a version of its own: only pull requests cancel older runs.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Steinberg ASIO SDK 2.3.4, used under its GPLv3 option (dual licensed since 2.3.4).
+  # Downloaded for the build only, never shipped.
+  ASIO_SDK_URL: https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip
+  ASIO_SDK_SHA256: d5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3a335e2eca
+
+jobs:
+  build:
+    name: Build and test (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signing: ${{ steps.version.outputs.signing }}
+      sign-artifact-id: ${{ steps.sign-upload.outputs.artifact-id }}
+    steps:
+      # Full history: the build number is the number of commits.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          HAVE_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+        run: |
+          $base = (Select-String -Path CMakeLists.txt -Pattern '^set\(EZM_VERSION_BASE ([0-9.]+)\)').Matches[0].Groups[1].Value
+          $count = git rev-list --count HEAD
+          if ($LASTEXITCODE -ne 0 -or -not $base) { throw "cannot determine the version" }
+          $version = "$base.$count"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            Write-Output "::error::Tag $env:GITHUB_REF_NAME does not match EZM's version for this commit: the tag must be v$version"
+            exit 1
+          }
+          $signing = $env:GITHUB_EVENT_NAME -ne 'pull_request' -and $env:HAVE_TOKEN -eq 'true' `
+            -and $env:SIGNPATH_ORGANIZATION_ID -and $env:SIGNPATH_PROJECT_SLUG
+          if (-not $signing) { Write-Output "::notice::Code signing is not set up or not used for this event: the build stays unsigned." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "signing=$($signing.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Output "EZM $version"
+
+      # The sources CMake fetches (JUCE, RNNoise and its model; pinned in app/CMakeLists.txt
+      # and cmake/RNNoise.cmake). Not for tags: a release is built from fresh downloads.
+      - name: Restore fetched sources
+        id: deps-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ezm-deps
+          key: fetchcontent-${{ runner.os }}-${{ hashFiles('app/CMakeLists.txt', 'cmake/RNNoise.cmake') }}
+
+      - name: Download the ASIO SDK
+        id: asio
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'asiosdk.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'asiosdk'
+          Invoke-WebRequest -Uri $env:ASIO_SDK_URL -OutFile $zip -UseBasicParsing
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne $env:ASIO_SDK_SHA256) { throw "ASIO SDK: SHA-256 $hash, expected $env:ASIO_SDK_SHA256" }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $sdk = Join-Path $dir 'ASIOSDK'
+          if (-not (Test-Path (Join-Path $sdk 'common/iasiodrv.h'))) { throw "ASIO SDK: common/iasiodrv.h not found" }
+          "dir=$($sdk.Replace('\', '/'))" >> $env:GITHUB_OUTPUT
+
+      - name: Configure
+        env:
+          ASIO_SDK_DIR: ${{ steps.asio.outputs.dir }}
+        run: |
+          $cmakeArgs = @('-S', '.', '-B', 'build', '-G', 'Visual Studio 17 2022', '-A', 'x64',
+                         '-DEZM_BUILD_APP=ON', '-DEZM_BUILD_TESTS=ON', "-DEZM_ASIO_SDK_DIR=$env:ASIO_SDK_DIR")
+          $deps = Join-Path $env:RUNNER_TEMP 'ezm-deps'
+          foreach ($name in 'juce', 'rnnoise', 'rnnoise_model') {
+            $src = Join-Path $deps "$name-src"
+            if (Test-Path $src) { $cmakeArgs += "-DFETCHCONTENT_SOURCE_DIR_$($name.ToUpper())=$($src.Replace('\', '/'))" }
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Keep fetched sources for the next run
+        if: github.ref_type != 'tag' && steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP 'ezm-deps'
+          foreach ($name in 'juce', 'rnnoise', 'rnnoise_model') {
+            robocopy "build/_deps/$name-src" (Join-Path $deps "$name-src") /E /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy $name-src failed ($LASTEXITCODE)" }
+          }
+          exit 0
+
+      - name: Save fetched sources
+        if: github.ref_type != 'tag' && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ezm-deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: |
+          cmake --build build --config Release --parallel -- /nodeReuse:false /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        run: |
+          $failed = @()
+          foreach ($exe in 'build/Release/ezm_tests.exe',
+                           'build/app/ezm_app_tests_artefacts/Release/ezm_app_tests.exe',
+                           'build/plugins/common/ezm_plugin_ui_tests_artefacts/Release/ezm_plugin_ui_tests.exe') {
+            Write-Output "::group::$exe"
+            & $exe
+            $code = $LASTEXITCODE
+            Write-Output "::endgroup::"
+            if ($code -ne 0) { Write-Output "::error::$exe failed ($code)"; $failed += $exe }
+          }
+          if ($failed) { exit 1 }
+
+      # dist/ezm: the layout of installer/build-installer.sh --from-dir.
+      # dist/sign: the binaries for SignPath, with names its artefact configuration expects
+      # (.signpath/artifact-configurations/binaries.xml): the plugins' binaries as .dll.
+      - name: Stage the artefacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'build/app/EZM_artefacts/Release'
+          $plugins = @{
+            'EZM Voice Strip' = 'build/plugins/voice-strip/EZMVoiceStrip_artefacts/Release/VST3'
+            'EZM Arena Voice' = 'build/plugins/arena-voice/EZMArenaVoice_artefacts/Release/VST3'
+          }
+          New-Item -ItemType Directory -Force dist/ezm, dist/sign | Out-Null
+          Copy-Item "$app/EZM.exe", "$app/EZMCamera.dll", 'build/Release/ezm-driver-install.exe' dist/ezm
+          Copy-Item -Recurse "$app/browser-extension" dist/ezm/browser-extension
+          Copy-Item 'build/app/EZM_artefacts/JuceLibraryCode/icon.ico' dist/ezm/ezm.ico
+          foreach ($p in $plugins.Keys) { Copy-Item -Recurse "$($plugins[$p])/$p.vst3" "dist/ezm/$p.vst3" }
+
+          Copy-Item dist/ezm/EZM.exe, dist/ezm/EZMCamera.dll, dist/ezm/ezm-driver-install.exe dist/sign
+          foreach ($p in $plugins.Keys) {
+            Copy-Item -LiteralPath "dist/ezm/$p.vst3/Contents/x86_64-win/$p.vst3" "dist/sign/$($p.Replace(' ', '')).dll"
+          }
+
+          # Every binary must carry this build's version: the installer takes its version from
+          # EZM.exe, and signing checks product name and version (binaries.xml).
+          $bad = $false
+          Get-ChildItem dist/sign | ForEach-Object {
+            $info = $_.VersionInfo
+            Write-Output ("{0,-26} {1,-16} {2,-10} {3}" -f $_.Name, $info.ProductName, $info.FileVersion, $info.ProductVersion)
+            $product = @{ 'EZMVoiceStrip.dll' = 'EZM Voice Strip'; 'EZMArenaVoice.dll' = 'EZM Arena Voice' }[$_.Name]
+            if (-not $product) { $product = 'EZM' }
+            if ($info.FileVersion -ne $env:VERSION -or $info.ProductVersion -ne $env:VERSION -or
+                $info.ProductName -ne $product -or $info.CompanyName -ne 'Deep Media') {
+              $found = "$($info.ProductName) $($info.FileVersion) / $($info.ProductVersion) ($($info.CompanyName))"
+              Write-Output "::error::$($_.Name): $found, expected $product $env:VERSION (Deep Media)"
+              $bad = $true
+            }
+          }
+          if ($bad) { exit 1 }
+
+      - name: Upload the unsigned build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ezm-unsigned
+          path: dist/ezm/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the binaries to sign
+        id: sign-upload
+        if: steps.version.outputs.signing == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ezm-sign-request
+          path: dist/sign/
+          if-no-files-found: error
+          retention-days: 3
+
+  sign-binaries:
+    name: Sign the binaries (SignPath)
+    needs: build
+    if: needs.build.outputs.signing == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Submit the signing request
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b  # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ needs.build.outputs.sign-artifact-id }}
+          parameters: |
+            version: "${{ needs.build.outputs.version }}"
+          wait-for-completion: true
+          # A release request waits for an approver on SignPath.io.
+          wait-for-completion-timeout-in-seconds: ${{ github.ref_type == 'tag' && 7200 || 900 }}
+          output-artifact-directory: signed
+
+      - name: Download the unsigned build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ezm-unsigned
+          path: ezm
+
+      - name: Put the signed binaries in place
+        env:
+          RELEASE: ${{ github.ref_type == 'tag' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item signed/EZM.exe, signed/EZMCamera.dll, signed/ezm-driver-install.exe ezm -Force
+          foreach ($p in 'EZM Voice Strip', 'EZM Arena Voice') {
+            Copy-Item -LiteralPath "signed/$($p.Replace(' ', '')).dll" "ezm/$p.vst3/Contents/x86_64-win/$p.vst3" -Force
+          }
+          # Test signing uses a certificate Windows does not trust: then only check that there
+          # is a signature. Release signing must verify.
+          $bad = $false
+          $files = @('ezm/EZM.exe', 'ezm/EZMCamera.dll', 'ezm/ezm-driver-install.exe',
+                     'ezm/EZM Voice Strip.vst3/Contents/x86_64-win/EZM Voice Strip.vst3',
+                     'ezm/EZM Arena Voice.vst3/Contents/x86_64-win/EZM Arena Voice.vst3')
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $f
+            Write-Output "$f : $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if (-not $sig.SignerCertificate -or ($env:RELEASE -eq 'true' -and $sig.Status -ne 'Valid')) { $bad = $true }
+          }
+          if ($bad) { Write-Output "::error::A binary is not signed as expected"; exit 1 }
+
+      - name: Upload the signed build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ezm-signed
+          path: ezm/
+          if-no-files-found: error
+          retention-days: 14
+
+  installer:
+    name: Installer (NSIS)
+    needs: [build, sign-binaries]
+    # After signed binaries when signing is set up, else after the unsigned build.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.sign-binaries.result == 'success' ||
+       (needs.sign-binaries.result == 'skipped' && needs.build.outputs.signing != 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Check out (for the installer script and the build stamp)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install NSIS and ImageMagick
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nsis imagemagick fonts-dejavu-core
+
+      - name: Download the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.signing == 'true' && 'ezm-signed' || 'ezm-unsigned' }}
+          path: ezm
+
+      # Without --driver-dir: the driver component is left out (see the top of this file).
+      # The build checked that EZM.exe carries this version.
+      - name: Build the installer
+        run: |
+          bash installer/build-installer.sh --from-dir ezm --version "$VERSION" --out out
+          test -f "out/EZM-Setup-$VERSION.exe" || { echo "::error::out/EZM-Setup-$VERSION.exe was not made"; exit 1; }
+
+      - name: Upload the installer
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: EZM-Setup-${{ needs.build.outputs.version }}${{ needs.build.outputs.signing == 'true' && '-unsigned' || '' }}
+          path: out/EZM-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  sign-installer:
+    name: Sign the installer (SignPath)
+    needs: [build, installer]
+    if: ${{ !cancelled() && needs.build.outputs.signing == 'true' && needs.installer.result == 'success' }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Submit the signing request
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b  # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ needs.installer.outputs.artifact-id }}
+          parameters: |
+            version: "${{ needs.build.outputs.version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: ${{ github.ref_type == 'tag' && 7200 || 900 }}
+          output-artifact-directory: signed
+
+      - name: Check the signature
+        env:
+          RELEASE: ${{ github.ref_type == 'tag' }}
+        run: |
+          $sig = Get-AuthenticodeSignature -LiteralPath "signed/EZM-Setup-$env:VERSION.exe"
+          Write-Output "$($sig.Path) : $($sig.Status) $($sig.SignerCertificate.Subject)"
+          if (-not $sig.SignerCertificate -or ($env:RELEASE -eq 'true' -and $sig.Status -ne 'Valid')) {
+            Write-Output "::error::The installer is not signed as expected"; exit 1
+          }
+
+      - name: Upload the signed installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: EZM-Setup-${{ needs.build.outputs.version }}
+          path: signed/EZM-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: GitHub release
+    needs: [build, installer, sign-installer]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.installer.result == 'success' &&
+      (needs.sign-installer.result == 'success' ||
+       (needs.sign-installer.result == 'skipped' && needs.build.outputs.signing != 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      SIGNED: ${{ needs.build.outputs.signing }}
+    steps:
+      - name: Download the installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: EZM-Setup-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF_NAME" = "v$VERSION" ] || { echo "::error::tag $GITHUB_REF_NAME is not v$VERSION"; exit 1; }
+          if [ "$SIGNED" = "true" ]; then
+            signing="Free code signing provided by SignPath.io, certificate by SignPath Foundation."
+          else
+            signing="This installer is not code-signed: Windows SmartScreen may warn when it runs."
+          fi
+          notes="$(printf '%s\n\n%s\n\n%s\n' \
+            "EZM $VERSION for Windows (64-bit): run EZM-Setup-$VERSION.exe (it asks for administrator rights)." \
+            "$signing Code signing policy: docs/CODE_SIGNING.md." \
+            "The optional EZM Virtual Audio driver is not included in this installer (see installer/README.md).")"
+          gh release create "$GITHUB_REF_NAME" "dist/EZM-Setup-$VERSION.exe" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "EZM $VERSION" --notes "$notes"

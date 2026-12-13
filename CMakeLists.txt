@@ -80,8 +80,8 @@ if(EZM_BUILD_TESTS)
     add_test(NAME ezm_tests COMMAND ezm_tests)
 endif()
 
+include(cmake/VersionResource.cmake)
 if(EZM_BUILD_APP)
-    include(cmake/VersionResource.cmake)
     add_subdirectory(app)
 endif()
 
@@ -94,6 +94,7 @@ if(WIN32)
     # The installer's driver step (installer/ezm.nsi): creates the device, installs/removes the package.
     add_executable(ezm-driver-install tools/driver-install/DriverInstall.cpp)
     target_compile_definitions(ezm-driver-install PRIVATE UNICODE _UNICODE)
+    ezm_add_version_resource(ezm-driver-install "EZM Virtual Audio driver installer")
     if(MSVC)
         set_property(TARGET ezm-driver-install PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     endif()
