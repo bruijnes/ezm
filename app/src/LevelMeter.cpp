@@ -23,10 +23,45 @@ juce::Colour zoneColour(meter::Zone zone)
 
 } // namespace
 
+PeakReadout::PeakReadout()
+{
+    setOpaque(true);
+    setRepaintsOnMouseActivity(false);
+    setTooltip("Highest peak of the last 0.8 s (dBFS)");
+}
+
+void PeakReadout::setDb(float db)
+{
+    const int tenths = meter::readoutTenths(db);
+    if (tenths == tenths_) return;
+    tenths_ = tenths;
+    repaint();
+}
+
+juce::Colour PeakReadout::colourFor(int tenths)
+{
+    if (tenths <= meter::kSilentTenths) return ezm::theme::textDim;
+    return zoneColour(meter::zoneOf(static_cast<float>(tenths) / 10.0f));
+}
+
+void PeakReadout::mouseDown(const juce::MouseEvent&)
+{
+    if (onClick) onClick();
+}
+
+void PeakReadout::paint(juce::Graphics& g)
+{
+    g.fillAll(ezm::theme::well);
+    g.setColour(colourFor(tenths_));
+    g.setFont(juce::FontOptions(std::min(11.0f, static_cast<float>(getHeight()) - 1.0f)));
+    g.drawText(text(), getLocalBounds().reduced(2, 0), juce::Justification::centredRight, false);
+}
+
 LevelMeter::LevelMeter(Orientation orientation, int channels) : orientation_(orientation), channels_(juce::jlimit(1, 2, channels))
 {
     setOpaque(true);
     setRepaintsOnMouseActivity(false);
+    readout_.onClick = [this] { onClick ? onClick() : resetClip(); };
 }
 
 void LevelMeter::setNumChannels(int channels)
@@ -34,6 +69,7 @@ void LevelMeter::setNumChannels(int channels)
     channels = juce::jlimit(1, 2, channels);
     if (channels == channels_) return;
     channels_ = channels;
+    readout_.setDb(peakDb());
     resized();
     repaint();
 }
@@ -58,6 +94,19 @@ void LevelMeter::resetClip()
     refresh();
 }
 
+float LevelMeter::peakDb() const noexcept
+{
+    float db = meters_[0].ballistics.peakDb;
+    if (channels_ > 1) db = std::max(db, meters_[1].ballistics.peakDb);
+    return db;
+}
+
+void LevelMeter::reset()
+{
+    for (auto& m : meters_) m.ballistics = {};
+    refresh();
+}
+
 bool LevelMeter::clipped() const noexcept
 {
     for (int c = 0; c < channels_; ++c)
@@ -65,7 +114,7 @@ bool LevelMeter::clipped() const noexcept
     return false;
 }
 
-void LevelMeter::mouseDown(const juce::MouseEvent&) { resetClip(); }
+void LevelMeter::mouseDown(const juce::MouseEvent&) { onClick ? onClick() : resetClip(); }
 
 void LevelMeter::refresh()
 {
@@ -83,6 +132,7 @@ void LevelMeter::refresh()
         }
     }
     if (changed) repaint();
+    readout_.setDb(peakDb());
 }
 
 void LevelMeter::resized()

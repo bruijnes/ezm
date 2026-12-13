@@ -6,6 +6,8 @@
 #include "LevelMeter.h"
 #include "MeterScale.h"
 
+#include <EzmTheme.h>
+
 namespace {
 
 float dbToGain(float db) { return std::pow(10.0f, db / 20.0f); }
@@ -91,24 +93,111 @@ TEST_CASE("meter: instant attack, 20 dB/s release, the same at any tick rate")
     }
 }
 
-TEST_CASE("meter: the peak holds for 1.5 s, then falls, never below the level")
+TEST_CASE("meter: the peak is the highest of the last 0.8 s and leaves exactly then")
 {
-    meter::Ballistics b;
-    b.update(dbToGain(-3.0f), 0.0);
-    for (double rate : { 30.0, 60.0 }) {
-        auto held = run(b, meter::kSilenceDb, 1.4, rate);
+    meter::PeakWindow w;
+    CHECK(w.maxDb() == meter::kSilenceDb);
+    w.add(-6.0f, 0.0);
+    CHECK(w.maxDb() == -6.0f);
+    w.add(-20.0f, 0.5);
+    CHECK(w.maxDb() == -6.0f);
+    w.add(-30.0f, 0.2999); // 0.7999 s after the -6
+    CHECK(w.maxDb() == -6.0f);
+    w.add(-30.0f, 0.0001); // 0.8 s: the -6 has left, the -20 (0.3 s old) is the highest
+    CHECK(w.maxDb() == -20.0f);
+    w.add(meter::kSilenceDb, 0.5); // 0.8 s after the -20
+    CHECK(w.maxDb() == -30.0f);
+    w.add(meter::kSilenceDb, 0.8);
+    CHECK(w.maxDb() == meter::kSilenceDb);
+
+    // The same at any tick rate, also with irregular ticks: a peak counts for 0.8 s
+    // (to within a tick), never longer, never shorter.
+    for (double rate : { 15.0, 30.0, 60.0, 144.0 }) {
+        meter::Ballistics b;
+        b.update(dbToGain(-3.0f), 0.0);
+        auto held = run(b, meter::kSilenceDb, 0.8 - 1.5 / rate, rate);
         CHECK_NEAR(held.peakDb, -3.0, 1e-3);
-        auto fallen = run(b, meter::kSilenceDb, 2.0, rate); // 0.5 s past the hold at 30 dB/s
-        CHECK_NEAR(fallen.peakDb, -18.0, 0.2);
+        auto gone = run(b, meter::kSilenceDb, 0.8 + 0.5 / rate, rate);
+        CHECK(gone.peakDb == meter::kSilenceDb);
         auto floor = run(b, -10.0f, 5.0, rate);
         CHECK_NEAR(floor.peakDb, -10.0, 1e-3);
-        CHECK(floor.peakDb >= floor.levelDb);
     }
-    // A new, higher peak restarts the hold.
-    auto again = run(b, meter::kSilenceDb, 1.0, 30.0);
-    again.update(dbToGain(-1.0f), 1.0 / 30.0);
-    again = run(again, meter::kSilenceDb, 1.4, 30.0);
-    CHECK_NEAR(again.peakDb, -1.0, 1e-3);
+    meter::PeakWindow irregular;
+    const double steps[] = { 0.0, 0.013, 0.051, 0.002, 0.120, 0.033, 0.200, 0.017, 0.090, 0.004, 0.070, 0.150, 0.011 };
+    const float peaks[] = { -40.0f, -12.0f, -30.0f, -50.0f, -25.0f, -8.0f, -45.0f, -35.0f, -60.0f, -20.0f, -55.0f, -70.0f, -65.0f };
+    std::vector<std::pair<double, float>> history; // brute force: every peak with its time
+    double now = 0.0;
+    for (int round = 0; round < 6; ++round)
+        for (std::size_t i = 0; i < std::size(steps); ++i) {
+            now += steps[i];
+            irregular.add(peaks[i], steps[i]);
+            history.emplace_back(now, peaks[i]);
+            float expected = meter::kSilenceDb;
+            for (const auto& [t, db] : history)
+                if (now - t < meter::kPeakWindowSeconds - 1e-6) expected = std::max(expected, db);
+            CHECK(irregular.maxDb() == expected);
+        }
+
+    // A new, higher peak replaces the old one at once and counts for its own 0.8 s.
+    meter::Ballistics b;
+    b.update(dbToGain(-10.0f), 0.0);
+    b = run(b, meter::kSilenceDb, 0.5, 30.0);
+    b.update(dbToGain(-1.0f), 1.0 / 30.0);
+    CHECK_NEAR(b.peakDb, -1.0, 1e-3);
+    b = run(b, meter::kSilenceDb, 0.7, 30.0);
+    CHECK_NEAR(b.peakDb, -1.0, 1e-3);
+}
+
+TEST_CASE("meter: the readout in tenths of a dB, -inf for silence")
+{
+    CHECK(meter::readoutTenths(meter::kSilenceDb) == meter::kSilentTenths);
+    CHECK(meter::readoutTenths(std::nanf("")) == meter::kSilentTenths);
+    CHECK(meter::formatReadout(meter::readoutTenths(meter::kSilenceDb)) == "-inf");
+    CHECK(meter::formatReadout(meter::readoutTenths(-12.34f)) == "-12.3");
+    CHECK(meter::formatReadout(meter::readoutTenths(-12.36f)) == "-12.4");
+    CHECK(meter::formatReadout(meter::readoutTenths(-0.04f)) == "0.0");
+    CHECK(meter::formatReadout(meter::readoutTenths(-0.06f)) == "-0.1");
+    CHECK(meter::formatReadout(meter::readoutTenths(-0.5f)) == "-0.5");
+    CHECK(meter::formatReadout(meter::readoutTenths(1.5f)) == "+1.5");
+    CHECK(meter::formatReadout(meter::readoutTenths(-72.0f)) == "-72.0");
+    CHECK(meter::formatReadout(meter::readoutTenths(-99.95f)) == "-100.0");
+
+    // Coloured by the meter's zones; silence is dim.
+    CHECK(PeakReadout::colourFor(meter::readoutTenths(-40.0f)) == ezm::theme::meterGreen);
+    CHECK(PeakReadout::colourFor(-180) == ezm::theme::meterGreen);
+    CHECK(PeakReadout::colourFor(-179) == ezm::theme::meterYellow);
+    CHECK(PeakReadout::colourFor(-90) == ezm::theme::meterYellow);
+    CHECK(PeakReadout::colourFor(-89) == ezm::theme::meterOrange);
+    CHECK(PeakReadout::colourFor(-30) == ezm::theme::meterOrange);
+    CHECK(PeakReadout::colourFor(-29) == ezm::theme::meterRed);
+    CHECK(PeakReadout::colourFor(5) == ezm::theme::meterRed);
+    CHECK(PeakReadout::colourFor(meter::kSilentTenths) == ezm::theme::textDim);
+}
+
+TEST_CASE("meter: the readout shows the higher channel and changes only by 0.1 dB")
+{
+    LevelMeter m(LevelMeter::Orientation::Vertical, 2);
+    m.setSize(14, 300);
+    CHECK(m.readout().text() == "-inf");
+    m.updateAt(0.0, dbToGain(-20.0f), dbToGain(-6.0f));
+    CHECK(m.readout().text() == "-6.0");
+    m.updateAt(0.3, dbToGain(-3.0f), dbToGain(-30.0f));
+    CHECK(m.readout().text() == "-3.0");
+    m.updateAt(0.6, dbToGain(-3.04f), 0.0f); // the same tenth: no change
+    CHECK(m.readout().text() == "-3.0");
+    m.updateAt(1.11, dbToGain(-14.0f), 0.0f); // the -3 left at 1.1 s, -3.04 is still in
+    CHECK(m.readout().text() == "-3.0");
+    m.updateAt(1.4, 0.0f, dbToGain(-14.0f));
+    CHECK(m.readout().text() == "-14.0");
+    m.updateAt(3.0, 0.0f, 0.0f);
+    CHECK(m.readout().text() == "-inf");
+    CHECK(m.channel(0).peakDb == meter::kSilenceDb);
+
+    // A mono meter ignores the right channel.
+    LevelMeter mono(LevelMeter::Orientation::Horizontal, 1);
+    mono.setSize(80, 6);
+    mono.updateAt(0.0, dbToGain(-24.0f), dbToGain(-1.0f));
+    CHECK(mono.readout().text() == "-24.0");
 }
 
 TEST_CASE("meter: clip latches at -0.1 dBFS until it is reset")

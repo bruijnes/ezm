@@ -306,3 +306,44 @@ TEST_CASE("engine: input trim scales the strip before the fader and feeds the in
     CHECK_NEAR(rig.last(0), 0.0, 1e-6);
     CHECK_NEAR(g.state(strip)->inputMeters[0].take(kMeterGui), 0.5, 1e-4);
 }
+
+TEST_CASE("engine: the pre meter shows the input before trim, inserts, fader and mute; the post meter after")
+{
+    Rig rig(2, 2);
+    RoutingGraph g;
+    const auto src = g.addInput("Pair", { 0, 1 });
+    const auto strip = g.addStrip("Pair", 2);
+    const auto out = g.addOutput("Out", { 0, 1 });
+    g.connect(src, strip);
+    g.connect(strip, out);
+    auto insert = std::make_shared<GainInsert>(0.5f);
+    g.state(strip)->inserts.push_back(insert);
+    rig.engine.commit(g);
+    rig.setInput(0, 0.4f);
+    rig.setInput(1, 0.2f);
+    auto& st = *g.state(strip);
+    const auto settle = [&] { // past the ramps, then one block read alone
+        rig.run();
+        for (auto* m : { &st.preMeters[0], &st.preMeters[1], &st.meters[0], &st.inputMeters[0] }) m->take(kMeterGui);
+        rig.run(1);
+    };
+
+    settle();
+    CHECK_NEAR(st.preMeters[0].take(kMeterGui), 0.4, 1e-6);
+    CHECK_NEAR(st.preMeters[1].take(kMeterGui), 0.2, 1e-6);
+    CHECK_NEAR(st.inputMeters[0].take(kMeterGui), 0.4, 1e-6);
+    CHECK_NEAR(st.meters[0].take(kMeterGui), 0.2, 1e-5); // the insert halves it
+
+    st.trimDb.store(6.0206f); // x2
+    st.gainDb.store(-6.0206f); // x0.5
+    settle();
+    CHECK_NEAR(st.preMeters[0].take(kMeterGui), 0.4, 1e-6);
+    CHECK_NEAR(st.inputMeters[0].take(kMeterGui), 0.8, 1e-4); // after trim, before the insert
+    CHECK_NEAR(st.meters[0].take(kMeterGui), 0.2, 1e-4);      // 0.4 x2 x0.5 x0.5
+
+    st.mute.store(true);
+    settle();
+    CHECK_NEAR(st.preMeters[0].take(kMeterGui), 0.4, 1e-6);
+    CHECK_NEAR(st.preMeters[1].take(kMeterGui), 0.2, 1e-6);
+    CHECK_NEAR(st.meters[0].take(kMeterGui), 0.0, 1e-6);
+}

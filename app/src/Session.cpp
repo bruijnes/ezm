@@ -75,6 +75,7 @@ void Session::fromXml(const juce::XmlElement& xml)
         s.mute = e->getBoolAttribute("mute", false);
         s.solo = e->getBoolAttribute("solo", false);
         s.micGuard = e->getBoolAttribute("mic", false);
+        s.meterPost = e->getBoolAttribute("meterPost", false);
         s.customName = e->getStringAttribute("name");
         for (auto* p : e->getChildWithTagNameIterator("plugin"))
             s.pluginRefs.push_back({ p->getStringAttribute("path"), p->getStringAttribute("state"),
@@ -119,6 +120,7 @@ std::unique_ptr<juce::XmlElement> Session::toXml() const
         e->setAttribute("mute", s.mute);
         e->setAttribute("solo", s.solo);
         e->setAttribute("mic", s.micGuard);
+        if (s.meterPost) e->setAttribute("meterPost", true);
         if (s.customName.isNotEmpty()) e->setAttribute("name", s.customName);
         for (const auto& insert : s.inserts)
             if (auto* plugin = dynamic_cast<PluginInsert*>(insert.get())) {
@@ -248,6 +250,7 @@ ezm::NodeId Session::build(ezm::RoutingGraph& graph, const juce::StringArray& in
         st.trimDb.store(s.trimDb);
         st.mute.store(s.mute);
         st.solo.store(s.solo);
+        st.meterPost.store(s.meterPost);
         st.inserts = s.inserts;
 
         s.id = strip;
@@ -301,6 +304,7 @@ void Session::capture(const ezm::RoutingGraph& graph, ezm::NodeId mainOutput)
         s.trimDb = st->trimDb.load();
         s.mute = st->mute.load();
         s.solo = st->solo.load();
+        s.meterPost = st->meterPost.load();
         s.inserts = st->inserts;
         s.destinations = targets(s.id, s.destinations);
         s.micGuard = false;

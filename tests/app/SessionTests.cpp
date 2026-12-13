@@ -73,6 +73,7 @@ TEST_CASE("session: xml round trip keeps everything")
     auto main = s.build(g, kInputs, kOutputs);
     g.state(strip(s, "Input 2")->id)->gainDb.store(-12.5f);
     g.state(strip(s, "Input 2")->id)->trimDb.store(-3.0f);
+    g.state(strip(s, "Input 2")->id)->meterPost.store(true);
     g.disconnect(strip(s, "Input 2")->id, main);
     strip(s, "Loop 1")->stereo = true;
     strip(s, "Input 1")->onSurface = false;
@@ -88,6 +89,8 @@ TEST_CASE("session: xml round trip keeps everything")
     CHECK(g2.nodesOfKind(NodeKind::Strip).size() == 3); // Loop 1-2 is one stereo strip
     CHECK_NEAR(g2.state(strip(loaded, "Input 2")->id)->gainDb.load(), -12.5, 1e-4);
     CHECK_NEAR(g2.state(strip(loaded, "Input 2")->id)->trimDb.load(), -3.0, 1e-4);
+    CHECK(g2.state(strip(loaded, "Input 2")->id)->meterPost.load());
+    CHECK(!g2.state(strip(loaded, "Input 1")->id)->meterPost.load()); // pre-fader by default
     CHECK(g2.route(strip(loaded, "Input 2")->id, main) == nullptr);
     CHECK(g2.route(strip(loaded, "Input 1")->id, main) != nullptr);
     CHECK(!strip(loaded, "Input 1")->onSurface);

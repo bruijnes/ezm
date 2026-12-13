@@ -44,12 +44,14 @@ struct NodeState
     std::atomic<float> pan{ 0.0f }; // -1 (left) .. +1 (right); balance for stereo strips
     std::atomic<bool> mute{ false };
     std::atomic<bool> solo{ false };
+    std::atomic<bool> meterPost{ false }; // strips: the GUI meters show `meters`, else `preMeters`
 
     // --- Insert chain (strips only). Modified on the control thread, then commit().
     std::vector<std::shared_ptr<InsertProcessor>> inserts;
 
     // --- Audio thread output.
     PeakMeter meters[kMaxChannelsPerNode];      // output, after fader and pan
+    PeakMeter preMeters[kMaxChannelsPerNode];   // strips: input as it arrives, before trim
     PeakMeter inputMeters[kMaxChannelsPerNode]; // strips: input, after trim
     std::atomic<bool> loopDimActive{ false }; // outputs: dimmed by loop prevention
 

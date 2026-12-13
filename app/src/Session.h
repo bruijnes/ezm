@@ -28,6 +28,7 @@ public:
         bool mute = false;
         bool solo = false;
         bool micGuard = false; // a microphone: loop guard on, and processed in stereo (see build)
+        bool meterPost = false; // the strip's meters show the level after the fader, not the input
         juce::String customName; // the person's own name for the channel; empty: the device's name
         std::vector<std::shared_ptr<ezm::InsertProcessor>> inserts;
         juce::StringArray destinations{ "Main" }; // keys of buses and outputs it feeds

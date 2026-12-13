@@ -281,13 +281,21 @@ void MixEngine::Plan::render(const float* const* inputs, int numInputs, float* c
             break;
 
         case NodeKind::Strip: {
+            float pre[kMaxChannelsPerNode];
+            for (int c = 0; c < nd.numIn; ++c) {
+                pre[c] = peakOf(nd.in[c], n);
+                st.preMeters[c].push(pre[c]);
+            }
             st.trim.setTarget(fader::dbToGain(st.trimDb.load(std::memory_order_relaxed)), rampSamples);
             if (st.trim.isSmoothing() || st.trim.current() != 1.0f) {
                 st.trim.fill(rampA.data(), n);
-                for (int c = 0; c < nd.numIn; ++c)
+                for (int c = 0; c < nd.numIn; ++c) {
                     for (int i = 0; i < n; ++i) nd.in[c][i] *= rampA[static_cast<std::size_t>(i)];
+                    st.inputMeters[c].push(peakOf(nd.in[c], n));
+                }
+            } else {
+                for (int c = 0; c < nd.numIn; ++c) st.inputMeters[c].push(pre[c]); // unity trim: the same peak
             }
-            for (int c = 0; c < nd.numIn; ++c) st.inputMeters[c].push(peakOf(nd.in[c], n));
 
             for (auto& ins : nd.inserts)
                 if (!ins->bypassed()) ins->process(nd.in, nd.numIn, n);

@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <string>
 #include <vector>
 
 namespace meter {
@@ -20,11 +22,10 @@ inline constexpr float kOrangeMaxDb = -3.0f;
 inline constexpr float kClipDb = -0.1f;
 inline constexpr float kSilenceDb = -100.0f; // what silence reads as
 
-// Ballistics: an instant attack, a release of 20 dB per second; the peak marker holds for
-// 1.5 s and then falls at 30 dB per second (never below the level).
+// Ballistics: an instant attack, a release of 20 dB per second. The peak marker and the
+// readout show the highest sample peak of the last 0.8 s.
 inline constexpr float kReleaseDbPerSecond = 20.0f;
-inline constexpr double kPeakHoldSeconds = 1.5;
-inline constexpr float kPeakFallDbPerSecond = 30.0f;
+inline constexpr double kPeakWindowSeconds = 0.8;
 
 enum class Zone { Green, Yellow, Orange, Red };
 
@@ -80,33 +81,72 @@ inline int litSegments(const std::vector<Segment>& segments, float db) noexcept
     return n;
 }
 
+// The highest of the peaks added in the last kPeakWindowSeconds: a true sliding window,
+// not a decay. add() takes a peak and the seconds since the previous add(); a peak counts
+// until exactly kPeakWindowSeconds after it was added. Only the peaks that can still become
+// the maximum are kept (each lower than the one before it), so a few entries at most.
+class PeakWindow
+{
+public:
+    void add(float db, double seconds)
+    {
+        now_ += std::max(seconds, 0.0);
+        while (!entries_.empty() && entries_.back().db <= db) entries_.pop_back();
+        entries_.push_back({ now_, db });
+        // The newest entry is always younger than the window, so the queue never empties.
+        // The margin absorbs the rounding of the summed tick times.
+        while (now_ - entries_.front().time >= kPeakWindowSeconds - 1e-9) entries_.pop_front();
+    }
+
+    float maxDb() const noexcept { return entries_.empty() ? kSilenceDb : entries_.front().db; }
+
+private:
+    struct Entry
+    {
+        double time;
+        float db;
+    };
+    std::deque<Entry> entries_;
+    double now_ = 0.0;
+};
+
 // One channel's displayed level, peak marker and clip latch. update() takes the sample
 // peak since the previous call and the seconds that passed, so the movement does not
 // depend on how often it is called.
 struct Ballistics
 {
     float levelDb = kSilenceDb;
-    float peakDb = kSilenceDb;
-    double peakAge = 0.0; // seconds since peakDb was reached
+    float peakDb = kSilenceDb; // the highest sample peak of the last kPeakWindowSeconds
     bool clipped = false;
+    PeakWindow window;
 
-    void update(float peakGain, double seconds) noexcept
+    void update(float peakGain, double seconds)
     {
         seconds = std::max(seconds, 0.0);
         const float in = gainToDb(peakGain);
         levelDb = in >= levelDb ? in : std::max(in, levelDb - kReleaseDbPerSecond * static_cast<float>(seconds));
-        if (in >= peakDb) {
-            peakDb = in;
-            peakAge = 0.0;
-        } else {
-            const double before = peakAge;
-            peakAge += seconds;
-            const double falling = peakAge - std::max(before, kPeakHoldSeconds); // time past the hold
-            if (falling > 0.0) peakDb -= kPeakFallDbPerSecond * static_cast<float>(falling);
-            peakDb = std::max(peakDb, levelDb);
-        }
+        window.add(in, seconds);
+        peakDb = window.maxDb();
         if (in >= kClipDb) clipped = true;
     }
 };
+
+// The peak readout: dBFS in tenths, as shown ("-12.3", "+1.5", "-inf" for silence).
+// readoutTenths() is what the text is made of, so a readout only changes when it does.
+inline constexpr int kSilentTenths = -10000;
+
+inline int readoutTenths(float db) noexcept
+{
+    if (!(db > kSilenceDb)) return kSilentTenths;
+    return static_cast<int>(std::lround(db * 10.0f));
+}
+
+inline std::string formatReadout(int tenths)
+{
+    if (tenths <= kSilentTenths) return "-inf";
+    const int magnitude = std::abs(tenths);
+    std::string text = tenths < 0 ? "-" : tenths > 0 ? "+" : "";
+    return text + std::to_string(magnitude / 10) + "." + std::to_string(magnitude % 10);
+}
 
 } // namespace meter

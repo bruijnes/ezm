@@ -21,6 +21,9 @@ const auto kBackground = theme::background;
 const auto kPanel = theme::panel;
 const auto kAccent = theme::accent;
 const auto kWarn = theme::warn;
+// The meters' peak readouts (LevelMeter.h): the box, and the row above a fader's meter.
+constexpr int kReadoutWidth = 32;
+constexpr int kReadoutRow = 14;
 
 ezm::NodeId inputFeeding(const ezm::RoutingGraph& g, ezm::NodeId strip)
 {
@@ -352,8 +355,8 @@ public:
             label->setInterceptsMouseClicks(false, false);
             addAndMakeVisible(*label);
         }
-        inputMeter_.setTooltip("Input level after trim (click to clear the clip light)");
         addAndMakeVisible(inputMeter_);
+        addAndMakeVisible(inputMeter_.readout());
 
         setupToggle(mute_, theme::mute, [this] { state().mute.store(mute_.getToggleState()); });
         setupToggle(solo_, theme::solo, [this] { state().solo.store(solo_.getToggleState()); });
@@ -365,10 +368,17 @@ public:
         fx_.setTooltip("VST3 inserts");
         fx_.onClick = [this] { showInsertMenu(); };
         addAndMakeVisible(fx_);
-        // L and R: after pan a strip is stereo, also for a mono input.
-        meter_.setNumChannels(2);
-        meter_.setTooltip("Level after fader and pan (click to clear the clip lights)");
         addAndMakeVisible(meter_);
+        addAndMakeVisible(meter_.readout());
+
+        // Both meters show the input as it arrives (pre: for setting the preamp's gain) or,
+        // after a click, what the strip sends on (post). A click switches; the tag shows which.
+        meterMode_.setJustificationType(juce::Justification::centredRight);
+        meterMode_.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+        meterMode_.onClick = [this] { toggleMeterMode(); };
+        addAndMakeVisible(meterMode_);
+        for (auto* m : { &meter_, &inputMeter_ }) m->onClick = [this] { toggleMeterMode(); };
+        showMeterMode();
         syncFromState();
     }
 
@@ -387,8 +397,13 @@ public:
         solo_.setToggleState(s.solo.load(), juce::dontSendNotification);
         mic_.setToggleState(owner_.hasMicLoopGuard(id_), juce::dontSendNotification);
         fx_.setButtonText("FX " + juce::String(static_cast<int>(s.inserts.size())));
-        meter_.update(s.meters[0].take(ezm::kMeterGui), s.meters[1].take(ezm::kMeterGui));
-        inputMeter_.update(std::max(s.inputMeters[0].take(ezm::kMeterGui), s.inputMeters[1].take(ezm::kMeterGui)));
+        // Both taps are read every tick, so a switch does not show peaks from before it.
+        const float post[] = { s.meters[0].take(ezm::kMeterGui), s.meters[1].take(ezm::kMeterGui) };
+        const float pre[] = { s.preMeters[0].take(ezm::kMeterGui), s.preMeters[1].take(ezm::kMeterGui) };
+        if (s.meterPost.load() != meterPost_) showMeterMode(); // (a session was loaded)
+        const float* shown = meterPost_ ? post : pre;
+        meter_.update(shown[0], shown[1]);
+        inputMeter_.update(meter_.numChannels() > 1 ? std::max(shown[0], shown[1]) : shown[0]);
         sync(trim_, s.trimDb.load());
     }
 
@@ -414,17 +429,58 @@ public:
         panLabel_.setBounds(labels);
         trim_.setBounds(knobs.removeFromLeft(knobs.getWidth() / 2));
         pan_.setBounds(knobs);
-        inputMeter_.setBounds(r.removeFromTop(8).reduced(4, 1));
-        r.removeFromTop(2);
+        auto input = r.removeFromTop(12); // the input meter with its peak readout on the right
+        inputMeter_.readout().setBounds(input.removeFromRight(kReadoutWidth));
+        inputMeter_.setBounds(input.reduced(4, 3));
+        r.removeFromTop(6); // apart from the fader meter's readout below
         auto buttons = r.removeFromBottom(26);
         mute_.setBounds(buttons.removeFromLeft(buttons.getWidth() / 2).reduced(2));
         solo_.setBounds(buttons.reduced(2));
+        auto readoutRow = r.removeFromTop(kReadoutRow).withTrimmedBottom(2);
+        meter_.readout().setBounds(readoutRow.removeFromRight(kReadoutWidth));
+        meterMode_.setBounds(readoutRow.removeFromRight(30));
         meter_.setBounds(r.removeFromRight(13).withTrimmedBottom(20));
         fader_.setBounds(r);
     }
 
 private:
+    // A label that switches the meters when clicked.
+    struct ModeTag final : juce::Label
+    {
+        std::function<void()> onClick;
+        void mouseDown(const juce::MouseEvent&) override { if (onClick) onClick(); }
+    };
+
     ezm::NodeState& state() { return *owner_.host().graph().state(id_); }
+
+    void toggleMeterMode()
+    {
+        state().meterPost.store(!meterPost_);
+        showMeterMode();
+    }
+
+    // Pre: the input's own channels (L and R for a stereo input), before trim, inserts,
+    // fader and mute. Post: L and R after pan, as the strip sends them on.
+    void showMeterMode()
+    {
+        meterPost_ = state().meterPost.load();
+        const auto* node = owner_.host().graph().node(id_);
+        meter_.setNumChannels(meterPost_ || (node->numChannels > 1 && !node->monoSource) ? 2 : 1);
+        meter_.reset();
+        inputMeter_.reset();
+        meterMode_.setText(meterPost_ ? "POST" : "PRE", juce::dontSendNotification);
+        meterMode_.setColour(juce::Label::textColourId, meterPost_ ? kAccent : theme::textMuted);
+        const juce::String tip = meterPost_
+            ? "Post-fader: the level after trim, inserts, fader, pan and mute, as the strip sends it on. "
+              "Click: show the input before all that (pre)."
+            : "Pre-fader: the input as it arrives, before trim, inserts and fader (set the preamp's gain "
+              "with this). Click: show the level after the fader (post).";
+        for (auto* c : std::initializer_list<juce::SettableTooltipClient*>{ &meter_, &inputMeter_, &meterMode_ })
+            c->setTooltip(tip);
+        for (auto* r : { &meter_.readout(), &inputMeter_.readout() })
+            r->setTooltip(juce::String("Highest peak of the last 0.8 s (dBFS), ") + (meterPost_ ? "post" : "pre")
+                          + "-fader. Click: switch.");
+    }
 
     void setupToggle(juce::TextButton& b, juce::Colour on, std::function<void()> onClick)
     {
@@ -490,6 +546,8 @@ private:
     LevelMeter inputMeter_{ LevelMeter::Orientation::Horizontal };
     juce::TextButton mute_{ "M" }, solo_{ "S" }, mic_{ "MIC" }, fx_{ "FX" };
     LevelMeter meter_;
+    ModeTag meterMode_;
+    bool meterPost_ = false;
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 
@@ -796,6 +854,7 @@ public:
         meter_.setNumChannels(graph.node(id)->numChannels > 1 ? 2 : 1);
         meter_.setTooltip("Output level (click to clear the clip lights)");
         addAndMakeVisible(meter_);
+        addAndMakeVisible(meter_.readout());
         syncFromState();
     }
 
@@ -824,8 +883,9 @@ public:
         auto r = getLocalBounds().reduced(6);
         name_.setBounds(r.removeFromTop(22));
         dim_.setBounds(r.removeFromTop(22).reduced(4, 2));
-        r.removeFromTop(54); // line the fader up with the input strips
+        r.removeFromTop(62); // line the fader up with the input strips
         mute_.setBounds(r.removeFromBottom(26).reduced(2));
+        meter_.readout().setBounds(r.removeFromTop(kReadoutRow).removeFromRight(kReadoutWidth).withTrimmedBottom(2));
         meter_.setBounds(r.removeFromRight(meter_.numChannels() > 1 ? 17 : 10).withTrimmedBottom(20));
         fader_.setBounds(r);
     }
