@@ -489,5 +489,7 @@ TEST_CASE("voice strip: CPU per block")
     _mm_setcsr(csr);
 #endif
     std::cout << "    cpu: stereo, " << blockUs << " us per 128-sample block (" << 20.0 / s << "x realtime)\n";
+#ifdef NDEBUG // an optimised build: a debug build is many times slower
     CHECK(20.0 / s > 5.0);
+#endif
 }
