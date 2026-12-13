@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # RNNoise (Xiph, BSD-3-Clause): neural noise suppression for speech, 48 kHz, 10 ms frames.
 # Source and trained model are pinned (commit + SHA-256 of the model, as RNNoise's own
-# download_model.sh checks). Offline: -DFETCHCONTENT_SOURCE_DIR_RNNOISE=<checkout> and
+# download_model.sh checks); the model also from an unchanged copy on EZM's GitHub releases,
+# for when media.xiph.org cannot be reached. Offline: -DFETCHCONTENT_SOURCE_DIR_RNNOISE=<checkout> and
 # -DFETCHCONTENT_SOURCE_DIR_RNNOISE_MODEL=<extracted model archive>.
 include(FetchContent)
 set(EZM_RNNOISE_MODEL 0a8755f8e2d834eff6a54714ecc7d75f9932e845df35f8b59bc52a7cfe6e8b37)
@@ -10,6 +11,7 @@ FetchContent_Declare(rnnoise
     GIT_TAG 70f1d256acd4b34a572f999a05c87bf00b67730d)
 FetchContent_Declare(rnnoise_model
     URL https://media.xiph.org/rnnoise/models/rnnoise_data-${EZM_RNNOISE_MODEL}.tar.gz
+        https://github.com/bruijnes/ezm/releases/download/deps-rnnoise-model/rnnoise_data-${EZM_RNNOISE_MODEL}.tar.gz
     URL_HASH SHA256=${EZM_RNNOISE_MODEL})
 FetchContent_MakeAvailable(rnnoise rnnoise_model)
 
