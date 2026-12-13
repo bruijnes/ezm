@@ -15,6 +15,7 @@
 
 #include "AnimatedImage.h"
 #include "Away.h"
+#include "Overlay.h"
 #include "Ticker.h"
 
 // "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
@@ -68,9 +69,10 @@ enum class Installation
 };
 Installation installation();
 
-// Scales `image` into a frame of width x height (black where the image does not reach).
+// Scales `image` into a frame of width x height (black where the image does not reach;
+// with `transparent`, as the overlay is rendered: transparent there).
 // mirror: flip left-right (a self-view that reads as mirrored, or text on the image).
-juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height, bool mirror = false);
+juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height, bool mirror = false, bool transparent = false);
 
 } // namespace VirtualCamera
 
@@ -84,7 +86,8 @@ class BrowserVideoServer;
 // delay, by the steady clock, looping as the GIF says. While the camera is enabled it also runs the browser video server (on
 // 127.0.0.1 only), so that the extension can connect and tell what EZM shows. The away
 // image is a second such image, swapped in while the session sees no input (Away.h); the
-// timer asks for the idle time once a second (every 100 ms while away).
+// timer asks for the idle time once a second (every 100 ms while away). The overlay is a
+// third such image, keyed and drawn over whichever shows, before the ticker's band.
 class CameraOutput final : private juce::Timer
 {
 public:
@@ -158,6 +161,31 @@ public:
     // Input EZM sees itself (the control surface's buttons and faders): present at once.
     void noteActivity();
 
+    // The overlay (Overlay.h): a graphic drawn over what the camera shows (the image, the
+    // away image, browser video) with its key colour keyed out, under the ticker; scaled
+    // to the frame by its own fit and mirrored with the image. An animated GIF plays as the
+    // image does. Each overlay frame is keyed once, when it or the key settings change.
+    bool overlayOn() const noexcept { return overlayOn_; }
+    void setOverlayOn(bool on);
+    const juce::File& overlayImage() const noexcept { return overlay_.file; }
+    // As setImage; an empty file clears it.
+    juce::String setOverlayImage(const juce::File& file);
+    const overlay::KeySettings& overlayKey() const noexcept { return overlayKey_; }
+    // save: also write the settings file (false while a slider is being dragged).
+    void setOverlayKey(const overlay::KeySettings& key, bool save = true);
+    VirtualCamera::Fit overlayFit() const noexcept { return overlayFit_; }
+    void setOverlayFit(VirtualCamera::Fit fit);
+    // The overlay at the camera's size before keying (to pick the key colour from) and keyed
+    // (premultiplied; null when there is none or all of it is keyed away).
+    const juce::Image& overlayFrame() const noexcept { return overlay_.frame; }
+    const juce::Image& overlayKeyed() const noexcept { return overlayKeyed_.image; }
+    juce::uint64 overlaySerial() const noexcept { return overlaySerial_; } // changes whenever it is keyed
+    std::size_t overlayAnimationFrames() const noexcept { return overlay_.frames.size(); }
+    // The overlay is drawn over what the camera shows.
+    bool showingOverlay() const noexcept { return overlayOn_ && enabled_ && !overlayKeyed_.empty(); }
+    // What shows under the overlay and the ticker (null: the idle frame).
+    const juce::Image& underlayFrame() const noexcept { return baseFrame(); }
+
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
     void setSource(VirtualCamera::Source source);
     // Browser video: the server's state for the menu ("connected, 30 fps", ...), the code
@@ -173,7 +201,7 @@ public:
     // What the camera shows now, for EZM's preview (message thread): the 1280x720 frame
     // (null: the idle frame), a serial that changes with it, whether it is a browser
     // frame, and the browser frames received in the last second.
-    const juce::Image& shownFrame() const noexcept { return tickerShowing_ ? composed_ : baseFrame(); }
+    const juce::Image& shownFrame() const noexcept { return composedShowing_ ? composed_ : baseFrame(); }
     juce::uint64 shownSerial() const noexcept { return shownSerial_; }
     // An image is loaded (else the idle frame shows, without browser video).
     bool hasImageFrame() const noexcept { return image_.frame.isValid(); }
@@ -208,9 +236,12 @@ private:
     void shownChanged();
     static juce::Image loadImage(const juce::File& file);
     void renderPicture(Picture& picture);
+    void pictureChanged(Picture& picture, bool playing = false); // playing: a GIF moved to its next frame
+    void rekeyOverlay(bool inBackground = false);
+    void setOverlayKeyed(overlay::Keyed keyed);
     void loadAnimation(Picture& picture);
     void stopAnimation(Picture& picture);
-    void advanceAnimation(Picture& picture);
+    bool advanceAnimation(Picture& picture); // whether it moved to another frame
     bool shows(const Picture& picture) const noexcept;
     void updateAway(bool poll);
     const juce::Image& baseFrame() const noexcept
@@ -220,7 +251,8 @@ private:
     void configureTicker();
     void updateTicker();
     void hideTicker();
-    void composeTicker();
+    void updateComposition();
+    void compose(bool whole, bool withOverlay);
     void runInBackground(std::function<juce::String()> work, std::function<void(const juce::String&)> done);
 
     juce::PropertiesFile& settings_;
@@ -240,9 +272,23 @@ private:
     bool showingAway_ = false; // away_.frame rather than the image or browser video
     juce::uint32 awayLastPoll_ = 0;
 
+    // Overlay: the picture (its frames rendered with a transparent background), the key and
+    // its tables, and the current frame keyed.
+    Picture overlay_;
+    bool overlayOn_ = false;
+    VirtualCamera::Fit overlayFit_ = VirtualCamera::Fit::Fit;
+    overlay::KeySettings overlayKey_;
+    std::shared_ptr<const overlay::Keyer> overlayKeyer_;
+    juce::uint64 overlayGeneration_ = 0;                // each keying asked for
+    std::shared_ptr<std::atomic<juce::uint64>> overlayLatest_ = std::make_shared<std::atomic<juce::uint64>>(0); // the one wanted
+    overlay::Keyed overlayKeyed_;
+    juce::uint64 overlaySerial_ = 0;
+
     // Animated GIFs are composed and scaled here.
     juce::ThreadPool animLoader_{ juce::ThreadPoolOptions{}.withThreadName("EZM Camera GIF").withNumberOfThreads(1).withDesiredThreadPriority(
         juce::Thread::Priority::low) };
+    // A playing GIF overlay's frames are keyed here (rekeyOverlay).
+    juce::ThreadPool overlayKeying_{ juce::ThreadPoolOptions{}.withThreadName("EZM Camera overlay").withNumberOfThreads(1) };
 
     VirtualCamera::Source sourceKind_ = VirtualCamera::Source::Image;
     juce::String pairingCode_;
@@ -253,7 +299,7 @@ private:
     bool showingBrowser_ = false;   // browserFrame_ rather than frame_
 
     // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
-    // and those still on the track), and the frame with the band drawn over it.
+    // and those still on the track); and the frame with the overlay and the band drawn over it.
     bool tickerOn_ = false;
     juce::String tickerPortal_, tickerToken_, tickerStandard_;
     ticker::Speed tickerSpeed_ = ticker::Speed::Normal;
@@ -267,9 +313,11 @@ private:
     std::map<juce::uint64, juce::Image> tickerStrips_;
     ticker::Track tickerTrack_;
     ticker::Scroll tickerScroll_;
-    bool tickerShowing_ = false;          // composed_ is what shows
+    bool bandShowing_ = false;            // the band is drawn (there are messages)
+    bool composedShowing_ = false;        // composed_ is what shows
+    bool composedBand_ = false;           // composed_ has the band
     juce::Image composed_, idleFrame_;
-    juce::uint64 baseSerial_ = 0, composedBase_ = 0; // the base frame's serial, and the one composed_ was made from
+    juce::uint64 baseSerial_ = 0, composedBase_ = 0; // the base frame's serial (the overlay's changes included), and the one composed_ was made from
     juce::uint32 lastCompose_ = 0;
 
     struct Section;

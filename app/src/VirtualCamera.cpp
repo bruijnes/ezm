@@ -48,6 +48,14 @@ constexpr const char* kTickerHoursKey = "tickerHours";       // a message shows 
 constexpr const char* kAwayKey = "cameraAway";
 constexpr const char* kAwayImageKey = "cameraAwayImage";
 constexpr const char* kAwayMinutesKey = "cameraAwayMinutes";
+constexpr const char* kOverlayKey = "cameraOverlay";
+constexpr const char* kOverlayImageKey = "cameraOverlayImage";
+constexpr const char* kOverlayFitKey = "cameraOverlayFit";               // "fit" or "fill"
+constexpr const char* kOverlayColourKey = "cameraOverlayColour";         // "00ff00"
+constexpr const char* kOverlaySimilarityKey = "cameraOverlaySimilarity"; // 0..1, as overlay::KeySettings
+constexpr const char* kOverlaySmoothnessKey = "cameraOverlaySmoothness";
+constexpr const char* kOverlaySpillKey = "cameraOverlaySpill";
+constexpr const char* kOverlayOpacityKey = "cameraOverlayOpacity";
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second.
 constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
@@ -99,11 +107,11 @@ juce::File oldInstallDir()
 
 namespace VirtualCamera {
 
-juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height, bool mirror)
+juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height, bool mirror, bool transparent)
 {
     juce::Image frame(juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
     juce::Graphics g(frame);
-    g.fillAll(juce::Colours::black);
+    if (!transparent) g.fillAll(juce::Colours::black);
     if (!image.isValid()) return frame;
 
     const juce::RectanglePlacement placement(fit == Fit::Fill
@@ -477,6 +485,27 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
         away_.file = juce::File(path);
         away_.source = loadImage(away_.file);
     }
+    // Overlay: the key as saved (out-of-range values clamped), and the graphic.
+    overlayOn_ = settings_.getBoolValue(kOverlayKey, false);
+    overlayFit_ = settings_.getValue(kOverlayFitKey, "fit") == "fill" ? VirtualCamera::Fit::Fill : VirtualCamera::Fit::Fit;
+    {
+        overlay::KeySettings key;
+        const auto value = [this](const char* name, float fallback) {
+            return juce::jlimit(0.0f, 1.0f, static_cast<float>(settings_.getDoubleValue(name, fallback)));
+        };
+        key.colour = overlay::colourFromString(settings_.getValue(kOverlayColourKey, overlay::colourToString(key.colour)));
+        key.similarity = value(kOverlaySimilarityKey, key.similarity);
+        key.smoothness = value(kOverlaySmoothnessKey, key.smoothness);
+        key.spill = value(kOverlaySpillKey, key.spill);
+        key.opacity = value(kOverlayOpacityKey, key.opacity);
+        overlayKey_ = key;
+        overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
+    }
+    overlay_.start = std::chrono::steady_clock::now();
+    if (const auto path = settings_.getValue(kOverlayImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
+        overlay_.file = juce::File(path);
+        overlay_.source = loadImage(overlay_.file);
+    }
     rebuildFrame();
     updateBrowserServer();
     // The camera normally exists already (system lifetime); starting it again is harmless
@@ -490,7 +519,9 @@ CameraOutput::~CameraOutput()
     stopTimer();
     stopAnimation(image_);
     stopAnimation(away_);
+    stopAnimation(overlay_);
     animLoader_.removeAllJobs(true, 5000);
+    overlayKeying_.removeAllJobs(true, 5000);
     browser_->stop();
     // EZM is going: show the idle frame now rather than after the heartbeat times out.
     if (section_ && section_->writer) section_->writer->clear(VirtualCamera::wallClock());
@@ -648,6 +679,85 @@ void CameraOutput::setAwayTest(bool on)
     updateAway(true);
 }
 
+void CameraOutput::setOverlayOn(bool on)
+{
+    if (on == overlayOn_) return;
+    overlayOn_ = on;
+    settings_.setValue(kOverlayKey, on);
+    settings_.saveIfNeeded();
+    renderPicture(overlay_); // a GIF's frames are kept only while it shows
+    shownChanged();
+    updateBrowserServer(); // the timer's rate
+}
+
+juce::String CameraOutput::setOverlayImage(const juce::File& file)
+{
+    juce::Image image;
+    if (file != juce::File()) {
+        image = loadImage(file);
+        if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
+    }
+    overlay_.file = file;
+    overlay_.source = image;
+    overlay_.start = std::chrono::steady_clock::now();
+    settings_.setValue(kOverlayImageKey, file.getFullPathName());
+    settings_.saveIfNeeded();
+    renderPicture(overlay_);
+    return {};
+}
+
+void CameraOutput::setOverlayKey(const overlay::KeySettings& key, bool save)
+{
+    overlayKey_ = key;
+    overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
+    rekeyOverlay();
+    settings_.setValue(kOverlayColourKey, overlay::colourToString(key.colour));
+    settings_.setValue(kOverlaySimilarityKey, key.similarity);
+    settings_.setValue(kOverlaySmoothnessKey, key.smoothness);
+    settings_.setValue(kOverlaySpillKey, key.spill);
+    settings_.setValue(kOverlayOpacityKey, key.opacity);
+    if (save) settings_.saveIfNeeded(); // (otherwise the settings file saves itself a few seconds later)
+}
+
+void CameraOutput::setOverlayFit(VirtualCamera::Fit fit)
+{
+    if (fit == overlayFit_) return;
+    overlayFit_ = fit;
+    settings_.setValue(kOverlayFitKey, fit == VirtualCamera::Fit::Fill ? "fill" : "fit");
+    settings_.saveIfNeeded();
+    renderPicture(overlay_);
+}
+
+void CameraOutput::rekeyOverlay(bool inBackground)
+{
+    // Once per overlay frame or key change; the camera's frames then only blend it (compose).
+    // A playing GIF's next frame is keyed on a thread of its own (a photographic one takes
+    // 10-20 ms) and shows when that is done; only the newest frame asked for is keyed.
+    const auto generation = ++overlayGeneration_;
+    overlayLatest_->store(generation);
+    if (inBackground && overlay_.frame.isValid()) {
+        overlayKeying_.addJob([weak = juce::WeakReference<CameraOutput>(this), frame = overlay_.frame, keyer = overlayKeyer_,
+                               latest = overlayLatest_, generation] {
+            if (latest->load() != generation) return; // a newer frame (or key) came meanwhile
+            auto keyed = std::make_shared<overlay::Keyed>(overlay::key(frame, *keyer));
+            juce::MessageManager::callAsync([weak, keyed, latest, generation] {
+                auto* self = weak.get();
+                if (self == nullptr || latest->load() != generation) return;
+                self->setOverlayKeyed(std::move(*keyed));
+            });
+        });
+        return;
+    }
+    setOverlayKeyed(overlay_.frame.isValid() ? overlay::key(overlay_.frame, *overlayKeyer_) : overlay::Keyed());
+}
+
+void CameraOutput::setOverlayKeyed(overlay::Keyed keyed)
+{
+    overlayKeyed_ = std::move(keyed);
+    ++overlaySerial_;
+    if (overlayOn_) shownChanged();
+}
+
 void CameraOutput::noteActivity()
 {
     if (awayDetector_.noteActivity(steadyMs())) updateAway(false);
@@ -729,7 +839,10 @@ void CameraOutput::setTicker(bool on)
     settings_.setValue(kTickerKey, on);
     settings_.saveIfNeeded();
     configureTicker();
-    if (!on) hideTicker();
+    if (!on) {
+        hideTicker();
+        updateComposition(); // off the frame now, not at the next (maybe slower) tick
+    }
     updateBrowserServer(); // the timer's rate
 }
 
@@ -791,10 +904,7 @@ void CameraOutput::hideTicker()
     // Only the current strip is still wanted (none: the last set's memory goes too).
     for (auto it = tickerStrips_.begin(); it != tickerStrips_.end();)
         it = it->first == tickerStripId_ ? std::next(it) : tickerStrips_.erase(it);
-    if (!tickerShowing_) return;
-    tickerShowing_ = false;
-    composed_ = {};
-    shownChanged(); // the plain frame again
+    bandShowing_ = false; // (updateComposition takes it off the frame)
 }
 
 void CameraOutput::updateTicker()
@@ -840,15 +950,31 @@ void CameraOutput::updateTicker()
                           || std::any_of(segments.begin(), segments.end(), [id](const ticker::Track::Segment& s) { return s.strip == id; });
         it = used ? std::next(it) : tickerStrips_.erase(it);
     }
-
-    // At the camera's frame rate (at once when the image under it changed).
-    const bool baseChanged = !tickerShowing_ || composedBase_ != baseSerial_;
-    if (!baseChanged && nowMs - lastCompose_ < 1000 / ezm::camera::kFrameRate - 4) return;
-    lastCompose_ = nowMs;
-    composeTicker();
+    bandShowing_ = true;
 }
 
-void CameraOutput::composeTicker()
+void CameraOutput::updateComposition()
+{
+    const bool withOverlay = showingOverlay();
+    if (!withOverlay && !bandShowing_) {
+        if (composedShowing_) {
+            composedShowing_ = false;
+            composed_ = {};
+            shownChanged(); // the plain frame again
+        }
+        return;
+    }
+    // At once when the image under it, the overlay or whether the band shows changed; else
+    // (the band moves) at the camera's frame rate.
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    const bool whole = !composedShowing_ || composedBase_ != baseSerial_ || composedBand_ != bandShowing_;
+    if (!whole && (!bandShowing_ || nowMs - lastCompose_ < 1000 / ezm::camera::kFrameRate - 4)) return;
+    lastCompose_ = nowMs;
+    compose(whole, withOverlay);
+}
+
+// The base frame, then the overlay, then the ticker's band (each mirrored as the image is).
+void CameraOutput::compose(bool whole, bool withOverlay)
 {
     const int w = static_cast<int>(ezm::camera::kWidth), h = static_cast<int>(ezm::camera::kHeight);
     const int band = ticker::bandHeight(h);
@@ -862,8 +988,8 @@ void CameraOutput::composeTicker()
         base = idleFrame_;
     }
     if (!composed_.isValid()) composed_ = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
-    // The whole frame when the image changed, else only the band's rows (the rest is as it was).
-    const bool whole = composedBase_ != baseSerial_ || !tickerShowing_;
+    // The whole frame when the image or the overlay changed, else only the band's rows (the
+    // rest is as it was).
     const int top = whole ? 0 : h - band;
     if (base.getFormat() == juce::Image::ARGB && base.getWidth() == w && base.getHeight() == h) {
         const juce::Image::BitmapData src(base, 0, top, w, h - top, juce::Image::BitmapData::readOnly);
@@ -877,12 +1003,15 @@ void CameraOutput::composeTicker()
         g.reduceClipRegion(0, top, w, h - top);
         g.drawImageAt(base, 0, 0);
     }
+    if (withOverlay) overlay::blend(composed_, overlayKeyed_, top, h);
+    if (bandShowing_)
+        ticker::drawBand(composed_, tickerTrack_.segments(), tickerScroll_.position(), [this](juce::uint64 id) {
+            const auto it = tickerStrips_.find(id);
+            return it != tickerStrips_.end() ? it->second : juce::Image();
+        }, mirror_);
     composedBase_ = baseSerial_;
-    ticker::drawBand(composed_, tickerTrack_.segments(), tickerScroll_.position(), [this](juce::uint64 id) {
-        const auto it = tickerStrips_.find(id);
-        return it != tickerStrips_.end() ? it->second : juce::Image();
-    }, mirror_);
-    tickerShowing_ = true;
+    composedBand_ = bandShowing_;
+    composedShowing_ = true;
     dirty_ = true;
     ++shownSerial_;
 }
@@ -904,7 +1033,7 @@ void CameraOutput::updateBrowserServer()
     // Browser frames come at up to 30 per second: poll for them often enough. A GIF's
     // frames change at their own times: look often enough to show each within a tick.
     // The ticker moves every frame.
-    const bool animating = showingAway_ ? !away_.frames.empty() : !image_.frames.empty();
+    const bool animating = (showingAway_ ? !away_.frames.empty() : !image_.frames.empty()) || (overlayOn_ && !overlay_.frames.empty());
     const int interval = enabled_ && (browser || animating || tickerOn_) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
@@ -931,18 +1060,29 @@ void CameraOutput::rebuildFrame()
     browser_->setRender(fit_, mirror_); // from the next browser frame on
     renderPicture(image_);
     renderPicture(away_);
+    renderPicture(overlay_);
 }
 
 void CameraOutput::renderPicture(Picture& picture)
 {
-    picture.frame = picture.source.isValid() ? VirtualCamera::renderFrame(picture.source, fit_, static_cast<int>(ezm::camera::kWidth),
-                                                                          static_cast<int>(ezm::camera::kHeight), mirror_)
-                                             : juce::Image();
-    if (shows(picture)) shownChanged();
+    // The overlay by its own fit, transparent where it does not reach.
+    const bool isOverlay = &picture == &overlay_;
+    picture.frame = picture.source.isValid()
+                        ? VirtualCamera::renderFrame(picture.source, isOverlay ? overlayFit_ : fit_, static_cast<int>(ezm::camera::kWidth),
+                                                     static_cast<int>(ezm::camera::kHeight), mirror_, isOverlay)
+                        : juce::Image();
+    pictureChanged(picture);
     // A GIF's frames at the new size, fit or mirror (the first frame until then); the away
-    // image's only while it can show, so that an unused one takes no memory.
-    if (&picture != &away_ || awayDetector_.enabled() || awayDetector_.test()) loadAnimation(picture);
+    // image's and the overlay's only while they can show, so that an unused one takes no memory.
+    const bool wanted = isOverlay ? overlayOn_ : &picture != &away_ || awayDetector_.enabled() || awayDetector_.test();
+    if (wanted) loadAnimation(picture);
     else stopAnimation(picture);
+}
+
+void CameraOutput::pictureChanged(Picture& picture, bool playing)
+{
+    if (&picture == &overlay_) rekeyOverlay(playing);
+    else if (shows(picture)) shownChanged();
 }
 
 void CameraOutput::stopAnimation(Picture& picture)
@@ -960,41 +1100,45 @@ void CameraOutput::loadAnimation(Picture& picture)
     if (!picture.source.isValid() || !anim::looksLikeGif(picture.file)) return;
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     picture.cancel = cancel;
-    const bool isAway = &picture == &away_;
-    animLoader_.addJob([weak = juce::WeakReference<CameraOutput>(this), isAway, cancel, file = picture.file, fit = fit_, mirror = mirror_] {
+    const bool isOverlay = &picture == &overlay_;
+    Picture CameraOutput::*const member = &picture == &away_ ? &CameraOutput::away_ : isOverlay ? &CameraOutput::overlay_ : &CameraOutput::image_;
+    animLoader_.addJob([weak = juce::WeakReference<CameraOutput>(this), member, cancel, file = picture.file,
+                        fit = isOverlay ? overlayFit_ : fit_, mirror = mirror_, isOverlay] {
         auto result = std::make_shared<anim::Animation>();
-        const auto render = [fit, mirror](const juce::Image& canvas) {
+        const auto render = [fit, mirror, isOverlay](const juce::Image& canvas) {
             return VirtualCamera::renderFrame(canvas, fit, static_cast<int>(ezm::camera::kWidth), static_cast<int>(ezm::camera::kHeight),
-                                              mirror);
+                                              mirror, isOverlay);
         };
         if (!anim::loadAnimation(file, anim::kMaxFrames, render, *cancel, *result)) return; // a still image (or cancelled)
-        juce::MessageManager::callAsync([weak, isAway, cancel, result] {
+        juce::MessageManager::callAsync([weak, member, cancel, result] {
             auto* self = weak.get();
             if (self == nullptr || cancel->load()) return;
-            auto& pic = isAway ? self->away_ : self->image_;
+            auto& pic = self->*member;
             if (pic.cancel != cancel) return; // replaced meanwhile
             pic.frames = std::move(result->frames);
             pic.timeline = result->timeline;
             pic.index = 0;
             pic.frame = pic.frames.front();
-            if (self->shows(pic)) self->shownChanged();
-            self->advanceAnimation(pic); // to where the clock is (after a fit change: where it was)
+            // To where the clock is (after a fit change: where it was); the first frame
+            // when it is there already (an overlay's is keyed once either way).
+            if (!self->advanceAnimation(pic)) self->pictureChanged(pic);
             self->updateBrowserServer(); // the faster timer
         });
     });
 }
 
-void CameraOutput::advanceAnimation(Picture& picture)
+bool CameraOutput::advanceAnimation(Picture& picture)
 {
-    if (picture.frames.empty()) return;
+    if (picture.frames.empty()) return false;
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - picture.start).count();
     const auto index = std::min(picture.timeline.frameAt(elapsed), picture.frames.size() - 1);
-    if (index == picture.index) return;
+    if (index == picture.index) return false;
     picture.index = index;
     picture.frame = picture.frames[index];
     // Not shown (browser video, or away): no new frame for the camera (what shows again
-    // later marks the change then).
-    if (shows(picture)) shownChanged();
+    // later marks the change then). The overlay's frame is keyed now (in the background).
+    pictureChanged(picture, true);
+    return true;
 }
 
 bool CameraOutput::openSection()
@@ -1061,6 +1205,7 @@ void CameraOutput::timerCallback()
             shownChanged();
         }
         hideTicker();
+        updateComposition();
         if (section_) {
             section_->writer->clear(VirtualCamera::wallClock());
             closeSection();
@@ -1071,7 +1216,9 @@ void CameraOutput::timerCallback()
     // EZM's preview shows the browser video.
     pollBrowser();
     advanceAnimation(showingAway_ ? away_ : image_);
+    if (overlayOn_) advanceAnimation(overlay_);
     updateTicker();
+    updateComposition();
     if (!section_ && !openSection()) return;
     if (dirty_) publish();
     if (const auto now = juce::Time::getMillisecondCounter(); now - lastHeartbeat_ >= 1000) {
