@@ -19,17 +19,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameterLayout()
                                                              juce::StringArray{ "Live (5 ms)", "Studio (30 ms)" }, 0));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "clean", 1 }, "Clean", NormalisableRange<float>(0.0f, 1.0f), 0.7f,
                                     percent()));
-    p.push_back(std::make_unique<F>(juce::ParameterID{ "gate", 1 }, "Gate", NormalisableRange<float>(0.0f, 1.0f), 0.5f,
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "gate", 1 }, "Gate", NormalisableRange<float>(0.0f, 1.0f), 0.75f,
                                     percent()));
+    // Voice-band level (dBFS peak) above which the expander opens; it closes 5 dB lower.
+    // -32: speech near -20 dBFS opens it, headphone bleed and typing near -40 do not.
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "gatethreshold", 1 }, "Gate threshold",
+                                    NormalisableRange<float>(-60.0f, -10.0f, 0.5f), -32.0f, db));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "lowcut", 1 }, "Low cut", NormalisableRange<float>(20.0f, 300.0f, 1.0f, 0.5f), 80.0f,
                                     ezm::ui::unit("Hz", 0)));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "deess", 1 }, "De-ess", NormalisableRange<float>(0.0f, 1.0f), 0.5f,
                                     percent()));
-    p.push_back(std::make_unique<F>(juce::ParameterID{ "comp", 1 }, "Compress", NormalisableRange<float>(0.0f, 1.0f), 0.5f,
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "comp", 1 }, "Compress", NormalisableRange<float>(0.0f, 1.0f), 0.6f,
                                     percent()));
-    p.push_back(std::make_unique<F>(juce::ParameterID{ "body", 1 }, "Body", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 3.0f, db));
-    p.push_back(std::make_unique<F>(juce::ParameterID{ "presence", 1 }, "Presence", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 3.0f, db));
-    p.push_back(std::make_unique<F>(juce::ParameterID{ "air", 1 }, "Air", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 2.0f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "warmth", 1 }, "Warmth", NormalisableRange<float>(0.0f, 1.0f), 0.4f,
+                                    percent()));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "body", 1 }, "Body", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 4.5f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "lowmid", 1 }, "Low-mid", NormalisableRange<float>(-9.0f, 6.0f, 0.1f), -3.0f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "presence", 1 }, "Presence", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 2.5f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "air", 1 }, "Air", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 1.5f, db));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "output", 1 }, "Output", NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, db));
     return { p.begin(), p.end() };
 }
@@ -53,7 +60,7 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return "Default"; }
+    const juce::String getProgramName(int) override { return "Warm broadcast"; }
     void changeProgramName(int, const juce::String&) override {}
 
     bool isBusesLayoutSupported(const BusesLayout& layout) const override
@@ -102,10 +109,13 @@ private:
         p.studio = v("mode") > 0.5f;
         p.clean = v("clean");
         p.gate = v("gate");
+        p.gateThresholdDb = v("gatethreshold");
         p.lowCutHz = v("lowcut");
         p.deEss = v("deess");
         p.comp = v("comp");
+        p.warmth = v("warmth");
         p.bodyDb = v("body");
+        p.lowMidDb = v("lowmid");
         p.presenceDb = v("presence");
         p.airDb = v("air");
         p.outputDb = v("output");

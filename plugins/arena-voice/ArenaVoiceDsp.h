@@ -47,6 +47,7 @@ public:
         return y;
     }
     void reset() noexcept { z1 = z2 = 0.0f; }
+    double magnitudeDb(double fs, double hz) const noexcept; // frequency response, for tests
 
 private:
     static Biquad fromCoeffs(double b0, double b1, double b2, double a0, double a1, double a2);

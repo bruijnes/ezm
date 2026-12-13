@@ -6,30 +6,35 @@
 #include "VoiceCleanDsp.h"  // RNNoise stage
 
 #include <array>
+#include <cmath>
 #include <complex>
 #include <memory>
 #include <vector>
 
 // "Voice strip": an all-in-one microphone channel in two stages.
-//  1. Clean: low cut, noise suppression and a voice-keyed expander. Two modes:
+//  1. Clean: low cut, noise suppression and a voice-band expander. Two modes:
 //     Live   - spectral noise suppression, 5 ms: strong on steady noise (fans, hum, hiss).
 //     Studio - RNNoise neural suppression, 30 ms: also non-steady noise (keys, traffic).
-//  2. Broadcast voice, in the manner of classic radio voice processors: de-esser,
-//     soft-knee compressor, three-band EQ (body, presence, air), and a peak limiter.
+//  2. Broadcast voice, in the manner of classic radio voice processors (a warm, close
+//     "radio" voice): de-esser, soft-knee compressor, a touch of even-harmonic warmth,
+//     EQ (low body, boxy low-mid cut, presence, air) and a peak limiter.
 // Mono or stereo; the dynamics are linked across channels.
 namespace ezm::fx {
 
 struct VoiceStripParams
 {
-    bool studio = false;     // false: Live (5 ms), true: Studio (RNNoise, 30 ms)
-    float clean = 0.7f;      // noise suppression strength (0 .. 1)
-    float gate = 0.5f;       // expander depth in pauses (0 .. 1 -> 0 .. -30 dB)
+    bool studio = false;       // false: Live (5 ms), true: Studio (RNNoise, 30 ms)
+    float clean = 0.7f;        // noise suppression strength (0 .. 1)
+    float gate = 0.75f;        // expander depth in pauses (0 .. 1 -> 0 .. -30 dB)
+    float gateThresholdDb = -32.0f; // expander opens above this voice-band level (dBFS peak)
     float lowCutHz = 80.0f;
-    float deEss = 0.5f;      // 0 .. 1
-    float comp = 0.5f;       // 0 .. 1 (threshold and ratio together)
-    float bodyDb = 3.0f;     // low shelf ~130 Hz
-    float presenceDb = 3.0f; // peak ~3.6 kHz
-    float airDb = 2.0f;      // high shelf ~10 kHz
+    float deEss = 0.5f;        // 0 .. 1
+    float comp = 0.6f;         // 0 .. 1 (threshold and ratio together; 0.6: -34 dB, 3:1)
+    float warmth = 0.4f;       // even-harmonic saturation (0 .. 1)
+    float bodyDb = 4.5f;       // bell ~110 Hz
+    float lowMidDb = -3.0f;    // bell ~380 Hz (boxiness)
+    float presenceDb = 2.5f;   // bell ~4 kHz
+    float airDb = 1.5f;        // high shelf ~10 kHz
     float outputDb = 0.0f;
 };
 
@@ -63,21 +68,32 @@ private:
     float presence_ = 0.0f, meanGain_ = 1.0f, gainGlide_ = 0.15f;
 };
 
-// Is someone speaking? A voice has a pitch: normalised autocorrelation at pitch lags
-// (70 .. 500 Hz) over 30 ms, every 10 ms, plus a level well above the room. Breath, hiss
-// and fans have no pitch, so they do not open the gate.
-class VoicingDetector
+// Downward expander keyed on the voice band. Headphone bleed and keyboard clicks can
+// peak near -40 dBFS, the voice of the person at the microphone near -20: the level
+// decides, measured where a voice has its energy and clicks have little of theirs:
+// band-pass 100 Hz .. 3 kHz, then RMS over ~3 ms (a click of a few ms barely moves it),
+// expressed as the peak of a sine with that RMS. Opens when that level stays above the
+// threshold for 0.5 ms, closes 5 dB lower (hysteresis) after a 150 ms hold, with a
+// 1 ms ramp up and a 200 ms ramp down (linear in dB). The caller applies the gain to a
+// signal delayed by lookahead samples or more, so the ramp is done before a word starts.
+class VoiceGate
 {
 public:
-    void prepare(double fs);
-    bool process(float x) noexcept; // per input sample; true while voiced
+    void prepare(double fs, int numChannels);
+    void setParams(float thresholdDb, float depthDb) noexcept; // depth: attenuation when closed, dB
+    float process(const float* const* channels, int index) noexcept; // -> gain for this sample
+    bool isOpen() const noexcept { return open_; }
+    float levelDb() const noexcept { return 10.0f * std::log10(2.0f * meanSquare_ + 1e-20f); }
+    static constexpr float kHysteresisDb = 5.0f;
 
 private:
-    std::vector<float> ring_; // decimated samples
-    int decimation_ = 4, minLag_ = 0, maxLag_ = 0, window_ = 0, hop_ = 0;
-    int pos_ = 0, acc_ = 0, count_ = 0, sinceHop_ = 0;
-    float accSum_ = 0.0f, floor_ = 1e9f;
-    bool voiced_ = false;
+    double fs_ = 48000.0;
+    int channels_ = 1;
+    Biquad hp_[2], lp_[2][2]; // per channel: 2nd order high-pass (rumble), 4th order low-pass (clicks)
+    float openLevel_ = 0.0f, closeLevel_ = 0.0f, floorGain_ = 1.0f; // squared levels; gain
+    float meanSquare_ = 0.0f, rmsCoef_ = 0.0f, gain_ = 1.0f, attackStep_ = 0.0f, releaseFactor_ = 1.0f;
+    int confirm_ = 0, confirmSamples_ = 0, hold_ = 0, holdSamples_ = 0;
+    bool open_ = false;
 };
 
 class VoiceStrip
@@ -88,24 +104,32 @@ public:
     void process(float* const* channels, int numSamples) noexcept;
     int latencySamples() const noexcept;
     float gainReductionDb() const noexcept { return grDb_; } // compressor, for metering
-    float expanderGain() const noexcept { return expander_; } // Live mode gate, for metering
+    float expanderGain() const noexcept { return expander_; } // voice-band expander, for metering
+    // Response of the low cut and the EQ (no dynamics), for tests and displays.
+    static double eqResponseDb(double sampleRate, const VoiceStripParams& p, double hz);
+    // The expander's look-ahead: its gain is applied this many samples after it was
+    // measured (the Live denoiser's own delay; no extra latency).
+    static constexpr int kGateLookahead = 256;
     float denoiseGain() const noexcept { return channels_.empty() ? 1.0f : channels_[0].denoiser.meanGain(); }
 
 private:
     struct Channel
     {
-        Biquad lowCut, body, mud, presence, air;
-        Biquad splitLow[2], splitHigh[2]; // Linkwitz-Riley 4th order at 4.5 kHz (de-esser)
+        Biquad lowCut, body, lowMid, presence, air;
+        Biquad splitLow[2], splitHigh[2]; // Linkwitz-Riley 4th order at 5 kHz (de-esser)
+        Biquad warmthHp[2];                 // keeps the harmonics' slow envelope (sub-bass) out
         SpectralDenoiser denoiser;
     };
 
     double fs_ = 48000.0;
     VoiceStripParams params_;
     std::vector<Channel> channels_;
-    VoicingDetector voicing_;
+    VoiceGate gate_;
+    std::vector<float> gateDelay_; // gate gains, delayed to line up with the cleaned signal
+    int gateDelayPos_ = 0;
     std::unique_ptr<VoiceClean> studio_;
-    float lowCutApplied_ = -1.0f, eqApplied_[3] = { -99, -99, -99 };
-    float expander_ = 1.0f, hold_ = 0.0f;
+    float lowCutApplied_ = -1.0f, eqApplied_[4] = { -99, -99, -99, -99 };
+    float expander_ = 1.0f;
     float sibilance_ = 0.0f, level_ = 0.0f, compGain_ = 1.0f, limiter_ = 0.0f, grDb_ = 0.0f;
 };
 

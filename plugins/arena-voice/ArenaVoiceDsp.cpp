@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdlib>
 #include <numbers>
 
@@ -53,6 +54,13 @@ Biquad Biquad::fromCoeffs(double b0, double b1, double b2, double a0, double a1,
     bq.a1 = static_cast<float>(a1 / a0);
     bq.a2 = static_cast<float>(a2 / a0);
     return bq;
+}
+
+double Biquad::magnitudeDb(double fs, double hz) const noexcept
+{
+    const std::complex<double> z1i = std::polar(1.0, -2 * kPi * hz / fs), z2i = z1i * z1i;
+    const auto h = (double(b0) + double(b1) * z1i + double(b2) * z2i) / (1.0 + double(a1) * z1i + double(a2) * z2i);
+    return 20 * std::log10(std::max(std::abs(h), 1e-12));
 }
 
 Biquad Biquad::highpass(double fs, double f, double q)

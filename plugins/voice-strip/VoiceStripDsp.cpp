@@ -162,57 +162,86 @@ void SpectralDenoiser::processFrame() noexcept
         output_[static_cast<std::size_t>(n)] += spectrum_[static_cast<std::size_t>(n)].real() * window_[static_cast<std::size_t>(n)] * scale;
 }
 
-// --- VoicingDetector -----------------------------------------------------------------
+// --- VoiceGate -----------------------------------------------------------------------
 
-void VoicingDetector::prepare(double fs)
+void VoiceGate::prepare(double fs, int numChannels)
 {
-    decimation_ = std::max(1, static_cast<int>(std::lround(fs / 12000.0))); // analyse at ~12 kHz
-    const double rate = fs / decimation_;
-    minLag_ = static_cast<int>(rate / 500.0); // pitch 70 .. 500 Hz
-    maxLag_ = static_cast<int>(rate / 70.0);
-    window_ = static_cast<int>(rate * 0.030);
-    hop_ = static_cast<int>(rate * 0.010);
-    ring_.assign(static_cast<std::size_t>(window_ + maxLag_ + 1), 0.0f);
-    pos_ = acc_ = count_ = sinceHop_ = 0;
-    accSum_ = 0.0f;
-    floor_ = 1e9f;
-    voiced_ = false;
+    fs_ = fs;
+    channels_ = std::clamp(numChannels, 1, 2);
+    for (int ch = 0; ch < 2; ++ch) {
+        hp_[ch] = Biquad::highpass(fs, 100.0, 0.7071);
+        for (auto& lp : lp_[ch]) lp = Biquad::lowpass(fs, 3000.0, 0.7071);
+    }
+    rmsCoef_ = 1.0f - std::exp(-1.0f / static_cast<float>(fs * 0.003));
+    confirmSamples_ = std::max(1, static_cast<int>(fs * 0.0005));
+    holdSamples_ = static_cast<int>(fs * 0.150);
+    attackStep_ = 1.0f / static_cast<float>(fs * 0.001);
+    releaseFactor_ = dbToGain(-30.0f / static_cast<float>(fs * 0.200)); // 30 dB in 200 ms
+    meanSquare_ = 0.0f;
+    gain_ = 1.0f;
+    confirm_ = hold_ = 0;
+    open_ = true; // start open: the first word is never cut; closes after the hold
+    hold_ = holdSamples_;
 }
 
-bool VoicingDetector::process(float x) noexcept
+void VoiceGate::setParams(float thresholdDb, float depthDb) noexcept
 {
-    accSum_ += x;
-    if (++acc_ < decimation_) return voiced_;
-    const float d = accSum_ / static_cast<float>(decimation_); // crude low-pass + decimate
-    acc_ = 0;
-    accSum_ = 0.0f;
-    ring_[static_cast<std::size_t>(pos_)] = d;
-    pos_ = (pos_ + 1) % static_cast<int>(ring_.size());
-    if (++sinceHop_ < hop_) return voiced_;
-    sinceHop_ = 0;
+    openLevel_ = dbToGain(2.0f * thresholdDb);
+    closeLevel_ = dbToGain(2.0f * (thresholdDb - kHysteresisDb));
+    floorGain_ = dbToGain(-std::max(0.0f, depthDb));
+}
 
-    // Normalised autocorrelation over the last 30 ms, pitch lags only.
-    const int n = static_cast<int>(ring_.size());
-    auto at = [&](int back) { return ring_[static_cast<std::size_t>(((pos_ - 1 - back) % n + n) % n)]; };
-    float e0 = 0.0f;
-    for (int t = 0; t < window_; ++t) e0 += at(t) * at(t);
-    float best = 0.0f;
-    for (int lag = minLag_; lag <= maxLag_; ++lag) {
-        float r = 0.0f, el = 0.0f;
-        for (int t = 0; t < window_; ++t) {
-            r += at(t) * at(t + lag);
-            el += at(t + lag) * at(t + lag);
-        }
-        best = std::max(best, r / std::sqrt(e0 * el + 1e-20f));
+float VoiceGate::process(const float* const* x, int i) noexcept
+{
+    float e = 0.0f;
+    for (int ch = 0; ch < channels_; ++ch) {
+        const float v = lp_[ch][1].process(lp_[ch][0].process(hp_[ch].process(x[ch][i])));
+        e = std::max(e, v * v);
     }
-    // Level gate: well above the quietest recent frames (the room), so a hum is no voice.
-    const float energy = e0 / static_cast<float>(window_);
-    floor_ = std::min(floor_ * 1.002f, energy + 1e-12f);
-    voiced_ = best > 0.55f && energy > floor_ * 16.0f; // > 12 dB above the floor
-    return voiced_;
+    meanSquare_ += rmsCoef_ * (e - meanSquare_);
+    // Compare the squared levels (sine peak = sqrt(2) x RMS); no log per sample.
+    const float level = 2.0f * meanSquare_;
+    if (!open_) {
+        confirm_ = level > openLevel_ ? confirm_ + 1 : 0;
+        if (confirm_ >= confirmSamples_) {
+            open_ = true;
+            hold_ = holdSamples_;
+        }
+    } else if (level > closeLevel_) {
+        hold_ = holdSamples_;
+    } else if (--hold_ <= 0) {
+        open_ = false;
+        confirm_ = 0;
+    }
+    if (open_) gain_ = std::min(1.0f, gain_ + attackStep_ * (1.0f - floorGain_)); // linear: no click
+    else gain_ = std::max(floorGain_, gain_ * releaseFactor_);
+    return gain_;
 }
 
 // --- VoiceStrip ----------------------------------------------------------------------
+
+namespace {
+
+// The broadcast EQ. Body is a bell, not a shelf: warmth around 110 Hz without lifting the
+// rumble below the low cut (proximity-effect warmth without boom); the boxy 300 .. 500 Hz
+// goes down a little; presence sits where a voice cuts through (~4 kHz).
+struct Eq { Biquad body, lowMid, presence, air; };
+Eq makeEq(double fs, const VoiceStripParams& p)
+{
+    return { Biquad::peak(fs, 110.0, 1.1, p.bodyDb), Biquad::peak(fs, 380.0, 1.1, p.lowMidDb),
+             Biquad::peak(fs, 4000.0, 0.9, p.presenceDb), Biquad::highShelf(fs, 10000.0, p.airDb) };
+}
+
+Biquad makeLowCut(double fs, float hz) { return Biquad::highpass(fs, std::clamp(hz, 20.0f, 300.0f)); }
+
+} // namespace
+
+double VoiceStrip::eqResponseDb(double sampleRate, const VoiceStripParams& p, double hz)
+{
+    const auto eq = makeEq(sampleRate, p);
+    return makeLowCut(sampleRate, p.lowCutHz).magnitudeDb(sampleRate, hz) + eq.body.magnitudeDb(sampleRate, hz)
+         + eq.lowMid.magnitudeDb(sampleRate, hz) + eq.presence.magnitudeDb(sampleRate, hz) + eq.air.magnitudeDb(sampleRate, hz);
+}
 
 void VoiceStrip::prepare(double sampleRate, int numChannels)
 {
@@ -221,17 +250,20 @@ void VoiceStrip::prepare(double sampleRate, int numChannels)
     for (auto& c : channels_) {
         c.denoiser.prepare(fs_);
         for (int k = 0; k < 2; ++k) { // two Butterworth stages each = Linkwitz-Riley 4th order
-            c.splitLow[k] = Biquad::lowpass(fs_, 4500.0, 0.7071);
-            c.splitHigh[k] = Biquad::highpass(fs_, 4500.0, 0.7071);
+            c.splitLow[k] = Biquad::lowpass(fs_, 5000.0, 0.7071);
+            c.splitHigh[k] = Biquad::highpass(fs_, 5000.0, 0.7071);
+            c.warmthHp[k] = Biquad::highpass(fs_, 60.0, 0.7071);
         }
     }
-    voicing_.prepare(fs_);
+    gate_.prepare(fs_, static_cast<int>(channels_.size()));
     studio_ = std::make_unique<VoiceClean>();
     studio_->prepare(fs_, static_cast<int>(channels_.size()));
+    gateDelay_.assign(static_cast<std::size_t>(VoiceClean::kLatency + 1), 1.0f);
+    gateDelayPos_ = 0;
     lowCutApplied_ = -1.0f;
     for (float& e : eqApplied_) e = -99.0f;
     expander_ = 1.0f;
-    hold_ = sibilance_ = level_ = limiter_ = grDb_ = 0.0f;
+    sibilance_ = level_ = limiter_ = grDb_ = 0.0f;
     compGain_ = 1.0f;
 }
 
@@ -248,71 +280,93 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
 
     // Filters that follow parameters (recomputed only on change).
     if (p.lowCutHz != lowCutApplied_) {
-        for (auto& c : channels_) c.lowCut = Biquad::highpass(fs_, std::clamp(p.lowCutHz, 20.0f, 300.0f));
+        for (auto& c : channels_) c.lowCut = makeLowCut(fs_, p.lowCutHz);
         lowCutApplied_ = p.lowCutHz;
     }
-    if (p.bodyDb != eqApplied_[0] || p.presenceDb != eqApplied_[1] || p.airDb != eqApplied_[2]) {
+    if (p.bodyDb != eqApplied_[0] || p.lowMidDb != eqApplied_[1] || p.presenceDb != eqApplied_[2] || p.airDb != eqApplied_[3]) {
+        const auto eq = makeEq(fs_, p);
         for (auto& c : channels_) {
-            c.body = Biquad::lowShelf(fs_, 130.0, p.bodyDb);
-            c.mud = Biquad::peak(fs_, 320.0, 1.0, -0.6 * std::max(0.0f, p.bodyDb)); // body without boom
-            c.presence = Biquad::peak(fs_, 3600.0, 0.9, p.presenceDb);
-            c.air = Biquad::highShelf(fs_, 10000.0, p.airDb);
+            c.body = eq.body;
+            c.lowMid = eq.lowMid;
+            c.presence = eq.presence;
+            c.air = eq.air;
         }
         eqApplied_[0] = p.bodyDb;
-        eqApplied_[1] = p.presenceDb;
-        eqApplied_[2] = p.airDb;
+        eqApplied_[1] = p.lowMidDb;
+        eqApplied_[2] = p.presenceDb;
+        eqApplied_[3] = p.airDb;
     }
 
     // --- Stage 1: clean ---------------------------------------------------------------
-    bool voice = false;
-    if (p.studio && studio_->active()) {
+    // The expander measures the input as it comes in; its gain meets the signal after the
+    // cleaning's delay minus the look-ahead (Live: no delay, Studio: 30 ms - 5.3 ms).
+    gate_.setParams(p.gateThresholdDb, 30.0f * std::clamp(p.gate, 0.0f, 1.0f));
+    const bool studio = p.studio && studio_->active();
+    const int delaySize = static_cast<int>(gateDelay_.size());
+    const int gateDelay = std::clamp(latencySamples() - kGateLookahead, 0, delaySize - 1);
+    auto gateGain = [&](int i) {
+        const float g = gate_.process(io, i);
+        if (gateDelay == 0) return g;
+        gateDelay_[static_cast<std::size_t>(gateDelayPos_)] = g;
+        const float delayed = gateDelay_[static_cast<std::size_t>((gateDelayPos_ - gateDelay + delaySize) % delaySize)];
+        gateDelayPos_ = (gateDelayPos_ + 1) % delaySize;
+        return delayed;
+    };
+    if (studio) {
         VoiceCleanParams vc;
         vc.amount = 0.4f + 0.6f * p.clean;
-        vc.gate = p.gate;
+        vc.gate = 0.0f; // RNNoise's voice detection would also open on a voice in the headphones
         vc.lowCutHz = p.lowCutHz;
         studio_->setParams(vc);
-        studio_->process(io, numSamples); // low cut, RNNoise, voice-keyed expander
+        for (int start = 0; start < numSamples;) { // in chunks: the gains first, then the audio
+            constexpr int kChunk = 256;
+            const int n = std::min(kChunk, numSamples - start);
+            float gains[kChunk];
+            for (int i = 0; i < n; ++i) gains[i] = gateGain(start + i);
+            float* chunk[2] = { io[0] + start, nch > 1 ? io[1] + start : nullptr };
+            studio_->process(chunk, n); // low cut, RNNoise
+            for (int i = 0; i < n; ++i)
+                for (int ch = 0; ch < nch; ++ch) chunk[ch][i] *= gains[i];
+            expander_ = gains[n - 1];
+            start += n;
+        }
     } else {
         for (int ch = 0; ch < nch; ++ch) channels_[static_cast<std::size_t>(ch)].denoiser.setAmount(p.clean);
-        const float floorGain = dbToGain(-30.0f * std::clamp(p.gate, 0.0f, 1.0f));
-        const float open = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.004));
-        const float close = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.15));
         for (int i = 0; i < numSamples; ++i) {
+            expander_ = gateGain(i); // from the raw input, before it is overwritten below
             for (int ch = 0; ch < nch; ++ch) {
                 auto& c = channels_[static_cast<std::size_t>(ch)];
-                const float x = c.lowCut.process(io[ch][i]);
-                if (ch == 0) voice = voicing_.process(x);
-                io[ch][i] = c.denoiser.process(x);
+                io[ch][i] = c.denoiser.process(c.lowCut.process(io[ch][i])) * expander_;
             }
-            // The gate opens on a voice (a pitch), not on level: breath and other noise-like
-            // sounds stay down instead of making the gate and the denoiser flutter.
-            if (voice) hold_ = static_cast<float>(fs_ * 0.30);
-            const float target = hold_ > 0.0f ? 1.0f : floorGain;
-            expander_ += (target > expander_ ? open : close) * (target - expander_);
-            hold_ = std::max(0.0f, hold_ - 1.0f);
-            for (int ch = 0; ch < nch; ++ch) io[ch][i] *= expander_;
-            voice = false;
         }
     }
 
     // --- Stage 2: broadcast voice -----------------------------------------------------
     const float deEss = std::clamp(p.deEss, 0.0f, 1.0f);
     const float sThreshDb = -18.0f - 18.0f * deEss;
+    // Compress: 0 = -16 dB at 1.5:1 .. 0.6 = -34 dB at 3:1 .. 1 = -46 dB at 4:1 (RMS over
+    // ~10 ms). At 0.6 a voice peaking at -19 dBFS gets a few dB of reduction, louder speech
+    // more. The makeup is the reduction at about -5 dBFS RMS: normal speech (~-28 dBFS RMS)
+    // comes out near -20 dBFS RMS for any setting from ~0.4 up, louder speech hits the limiter.
     const float comp = std::clamp(p.comp, 0.0f, 1.0f);
-    const float threshold = -12.0f - 18.0f * comp, ratio = 1.5f + 4.5f * comp, knee = 6.0f;
-    const float makeup = 0.5f * -threshold * (1.0f - 1.0f / ratio);
+    const float threshold = -16.0f - 30.0f * comp, ratio = 1.5f + 2.5f * comp, knee = 6.0f;
+    const float makeup = 0.85f * -threshold * (1.0f - 1.0f / ratio);
     const float detect = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.010));
-    const float attack = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.005));
-    const float release = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.180));
+    const float attack = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.008));
+    const float release = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.120));
     const float sDetect = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.002));
     const float sRelease = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.060));
+    // Warmth: a little second harmonic (and the soft intermodulation that comes with it),
+    // as from a transformer or tube stage. Made from the band below 5 kHz only, so the
+    // harmonics stay below 10 kHz: no aliasing, no oversampling needed.
+    const float warmth = 0.25f * std::clamp(p.warmth, 0.0f, 1.0f);
     const float ceiling = dbToGain(-1.0f);
     const float limRelease = std::exp(-1.0f / static_cast<float>(fs_ * 0.050));
     const float outGain = dbToGain(p.outputDb);
     float maxGr = 0.0f;
 
     for (int i = 0; i < numSamples; ++i) {
-        // De-esser: split at 4.5 kHz (Linkwitz-Riley: low + high sum flat), the sibilant
+        // De-esser: split at 5 kHz (Linkwitz-Riley: low + high sum flat), the sibilant
         // level in the high band turns down that band only.
         float sib = 0.0f, lvl = 0.0f;
         float lows[2] = {}, highs[2] = {};
@@ -346,7 +400,11 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
         for (int ch = 0; ch < nch; ++ch) {
             auto& c = channels_[static_cast<std::size_t>(ch)];
             float v = io[ch][i] * compGain_;
-            v = c.air.process(c.presence.process(c.mud.process(c.body.process(v)))) * outGain;
+            if (warmth > 0.0f) {
+                const float low = lows[ch] * compGain_;
+                v += c.warmthHp[1].process(c.warmthHp[0].process(warmth * low * low));
+            }
+            v = c.air.process(c.presence.process(c.lowMid.process(c.body.process(v)))) * outGain;
             io[ch][i] = v;
             peak = std::max(peak, std::abs(v));
         }
