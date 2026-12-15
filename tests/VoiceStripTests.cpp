@@ -493,3 +493,218 @@ TEST_CASE("voice strip: CPU per block")
     CHECK(20.0 / s > 5.0);
 #endif
 }
+
+TEST_CASE("voice strip: room notches cut narrow at their frequency, nothing at 0 dB")
+{
+    VoiceStripParams p;
+    p.bodyDb = p.lowMidDb = p.presenceDb = p.airDb = 0.0f;
+    p.lowCutHz = 20.0f;
+    auto at = [&](double hz) { return VoiceStrip::eqResponseDb(kFs, p, hz); };
+    const double off = at(390.0);
+    p.res1Hz = 390.0f;
+    p.res1Db = -8.0f;
+    p.res2Hz = 700.0f;
+    p.res2Db = -12.0f;
+    std::cout << "    notches: off " << off << " dB; 390 Hz " << at(390.0) << ", 340 Hz " << at(340.0) << ", 450 Hz " << at(450.0)
+              << ", 700 Hz " << at(700.0) << ", 550 Hz " << at(550.0) << ", 1 kHz " << at(1000.0) << " dB\n";
+    CHECK(std::abs(off) < 0.05);
+    CHECK(std::abs(at(390.0) + 8.0) < 0.2);
+    CHECK(std::abs(at(700.0) + 12.0) < 0.2);
+    CHECK(at(340.0) > -3.0 && at(450.0) > -3.0); // narrow: an eighth of an octave away, less than half the depth
+    CHECK(at(550.0) > -2.0);
+    CHECK(at(200.0) > -0.3 && at(1500.0) > -0.3);
+}
+
+TEST_CASE("voice strip: Low-mid frequency moves the bell, Body frequency moves the body")
+{
+    VoiceStripParams p;
+    p.bodyDb = p.presenceDb = p.airDb = 0.0f;
+    p.lowCutHz = 20.0f;
+    p.lowMidDb = -6.0f;
+    auto deepest = [&]() {
+        double best = 0, hz = 0;
+        for (double f = 100; f < 2000; f *= 1.01)
+            if (const double d = VoiceStrip::eqResponseDb(kFs, p, f); d < best) { best = d; hz = f; }
+        return hz;
+    };
+    p.lowMidHz = 250.0f;
+    const double low = deepest();
+    p.lowMidHz = 700.0f;
+    const double high = deepest();
+    p.lowMidDb = 0.0f;
+    p.bodyDb = 6.0f;
+    p.bodyHz = 150.0f;
+    const double body150 = VoiceStrip::eqResponseDb(kFs, p, 150.0), body80 = VoiceStrip::eqResponseDb(kFs, p, 80.0);
+    std::cout << "    low-mid: deepest at " << low << " Hz (set 250), " << high << " Hz (set 700); body at 150 Hz: "
+              << body150 << " dB, 80 Hz " << body80 << " dB\n";
+    CHECK(std::abs(low / 250.0 - 1.0) < 0.02);
+    CHECK(std::abs(high / 700.0 - 1.0) < 0.02);
+    CHECK(std::abs(body150 - 6.0) < 0.1);
+    CHECK(body80 < 3.0);
+}
+
+TEST_CASE("voice strip: the default EQ is the earlier fixed curve")
+{
+    // Before the frequencies could be set: body 110 Hz, low-mid 380 Hz (both Q 1.1),
+    // presence 4 kHz (Q 0.9), air shelf 10 kHz, after the 2nd-order low cut.
+    const VoiceStripParams p;
+    const Biquad old[] = { Biquad::highpass(kFs, p.lowCutHz), Biquad::peak(kFs, 110.0, 1.1, p.bodyDb),
+                           Biquad::peak(kFs, 380.0, 1.1, p.lowMidDb), Biquad::peak(kFs, 4000.0, 0.9, p.presenceDb),
+                           Biquad::highShelf(kFs, 10000.0, p.airDb) };
+    double worst = 0;
+    for (double hz = 20; hz < 20000; hz *= 1.02) {
+        double ref = 0;
+        for (const auto& f : old) ref += f.magnitudeDb(kFs, hz);
+        worst = std::max(worst, std::abs(VoiceStrip::eqResponseDb(kFs, p, hz) - ref));
+    }
+    // And the filters as they run: the default EQ's output against the old chain's.
+    BroadcastEq eq;
+    eq.setParams(p);
+    eq.prepare(kFs, 1);
+    Biquad chain[] = { old[1], old[2], old[3], old[4] };
+    const auto sig = makeSignal(1.0);
+    double diff = 0, peak = 0;
+    for (float v : sig.voice) {
+        eq.tick();
+        const float y = eq.process(0, v);
+        float r = v;
+        for (auto& f : chain) r = f.process(r);
+        diff = std::max(diff, double(std::abs(y - r)));
+        peak = std::max(peak, double(std::abs(r)));
+    }
+    std::cout << "    default EQ vs the earlier curve: largest difference " << worst << " dB; running: " << dbOf(diff / peak) << " dB\n";
+    CHECK(worst < 0.1);
+    CHECK(diff / peak < 1e-4);
+}
+
+TEST_CASE("voice strip: sweeping and jumping the EQ frequencies does not click")
+{
+    // A 220 Hz tone through the EQ while a deep notch sweeps 150 Hz .. 1 kHz in 1 s, then
+    // every frequency and depth jumps at once (as when typing a value or loading a
+    // preset). A click is broadband: watch the output above 4 kHz, far above the tone.
+    auto run = [](bool jumpOnly, double& hfPeak, double& level) {
+        BroadcastEq eq;
+        VoiceStripParams p;
+        p.res1Db = -12.0f;
+        p.res1Hz = 150.0f;
+        eq.setParams(p);
+        eq.prepare(kFs, 1);
+        Biquad hp[] = { Biquad::highpass(kFs, 4000.0, 0.54), Biquad::highpass(kFs, 4000.0, 1.31) };
+        const auto n = static_cast<std::size_t>(2.5 * kFs);
+        hfPeak = level = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (i % 64 == 0) { // parameters change per block, as from a host
+                const double t = double(i) / kFs;
+                if (!jumpOnly && t < 1.0) p.res1Hz = static_cast<float>(150.0 * std::pow(1000.0 / 150.0, t));
+                if (t >= 1.5) {
+                    p.res1Hz = 230.0f;
+                    p.res2Db = -12.0f;
+                    p.res2Hz = 225.0f;
+                    p.lowMidHz = 800.0f;
+                    p.lowMidDb = -9.0f;
+                    p.bodyHz = 200.0f;
+                    p.bodyDb = 9.0f;
+                }
+                eq.setParams(p);
+            }
+            eq.tick();
+            const float x = static_cast<float>(0.3 * std::sin(2 * std::numbers::pi * 220.0 * double(i) / kFs));
+            const float y = eq.process(0, x);
+            if (i > 4800) {
+                hfPeak = std::max(hfPeak, double(std::abs(hp[1].process(hp[0].process(y)))));
+                level = std::max(level, double(std::abs(y)));
+            } else {
+                hp[1].process(hp[0].process(y));
+            }
+        }
+    };
+    double sweepHf = 0, sweepLevel = 0, jumpHf = 0, jumpLevel = 0;
+    run(false, sweepHf, sweepLevel);
+    run(true, jumpHf, jumpLevel);
+    // Reference: the same jump without the glide (coefficients step at once).
+    double stepHf = 0;
+    {
+        VoiceStripParams a, b;
+        a.res1Db = b.res1Db = b.res2Db = -12.0f;
+        a.res1Hz = 150.0f;
+        b.res1Hz = 230.0f;
+        b.res2Hz = 225.0f;
+        b.lowMidHz = 800.0f;
+        b.lowMidDb = -9.0f;
+        b.bodyHz = 200.0f;
+        b.bodyDb = 9.0f;
+        auto fa = BroadcastEq::design(kFs, a);
+        const auto fb = BroadcastEq::design(kFs, b);
+        Biquad hp[] = { Biquad::highpass(kFs, 4000.0, 0.54), Biquad::highpass(kFs, 4000.0, 1.31) };
+        for (std::size_t i = 0; i < 48000; ++i) {
+            if (i == 24000)
+                for (std::size_t k = 0; k < fa.size(); ++k) fa[k].setCoefficients(fb[k]);
+            float y = static_cast<float>(0.3 * std::sin(2 * std::numbers::pi * 220.0 * double(i) / kFs));
+            for (auto& f : fa) y = f.process(y);
+            const double h = hp[1].process(hp[0].process(y));
+            if (i > 4800) stepHf = std::max(stepHf, std::abs(h));
+        }
+    }
+    std::cout << "    EQ glide: above 4 kHz, sweep " << dbOf(sweepHf) << " dBFS, jump " << dbOf(jumpHf) << " dBFS (without the glide "
+              << dbOf(stepHf) << " dBFS); tone " << dbOf(sweepLevel) << " dBFS\n";
+    CHECK(sweepHf < 1e-3); // under -60 dBFS next to a -10 dBFS tone
+    CHECK(jumpHf < 1e-3);
+}
+
+TEST_CASE("voice strip: the room notches and EQ frequencies add no latency")
+{
+    VoiceStripParams p;
+    p.res1Db = p.res2Db = -10.0f;
+    p.bodyHz = 150.0f;
+    p.lowMidHz = 500.0f;
+    VoiceStrip fx;
+    fx.setParams(p);
+    fx.prepare(kFs, 1);
+    CHECK(fx.latencySamples() == SpectralDenoiser::latency());
+    // An impulse through the strip with everything else off arrives after exactly that delay.
+    p.clean = p.gate = p.comp = p.deEss = p.warmth = 0.0f;
+    fx.setParams(p);
+    fx.prepare(kFs, 1);
+    std::vector<float> x(48000, 0.0f);
+    x[24000] = 0.5f;
+    const auto y = run(fx, x);
+    std::size_t at = 0;
+    for (std::size_t i = 0; i < y.size(); ++i)
+        if (std::abs(y[i]) > std::abs(y[at])) at = i;
+    std::cout << "    latency with notches: peak after " << at - 24000 << " samples (reported " << fx.latencySamples() << ")\n";
+    CHECK(static_cast<int>(at - 24000) <= fx.latencySamples() + 2);
+}
+
+TEST_CASE("voice strip: de-esser also works at a low microphone gain")
+{
+    // A voice (300 Hz) with sibilant bursts at 7 kHz, all near -45 dBFS: the level alone never
+    // reaches the de-esser's threshold, the bursts against the voice do.
+    auto sibilance = [](float deEss) {
+        VoiceStrip fx;
+        VoiceStripParams p;
+        p.gate = p.clean = p.comp = p.warmth = 0.0f;
+        p.bodyDb = p.lowMidDb = p.presenceDb = p.airDb = 0.0f;
+        p.deEss = deEss;
+        fx.setParams(p);
+        fx.prepare(kFs, 1);
+        std::vector<float> x(96000);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const double t = double(i) / kFs;
+            const bool s = std::fmod(t, 0.5) > 0.35;
+            x[i] = static_cast<float>(s ? 0.006 * std::sin(2 * std::numbers::pi * 7000.0 * t) : 0.006 * std::sin(2 * std::numbers::pi * 300.0 * t));
+        }
+        const auto y = run(fx, x);
+        const auto L = static_cast<std::size_t>(fx.latencySamples());
+        double e = 0, v = 0;
+        for (int k = 1; k < 4; ++k) {
+            const auto s0 = static_cast<std::size_t>((0.5 * k + 0.37) * kFs), v0 = static_cast<std::size_t>((0.5 * k + 0.1) * kFs);
+            e += rms(y, s0 + L, s0 + L + 4800);
+            v += rms(y, v0 + L, v0 + L + 4800);
+        }
+        return std::pair{ dbOf(e), dbOf(v) };
+    };
+    const auto off = sibilance(0.0f), on = sibilance(0.5f);
+    std::cout << "    de-esser at -45 dBFS: sibilance -" << off.first - on.first << " dB, voice -" << off.second - on.second << " dB\n";
+    CHECK(off.first - on.first > 4.0);
+    CHECK(std::abs(off.second - on.second) < 0.5);
+}

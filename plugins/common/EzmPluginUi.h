@@ -64,9 +64,13 @@ inline int resetToDefaults(juce::AudioProcessor& processor)
 // in the plugin window is easy to lose behind the host and blocks the other controls,
 // while a single stray click must not change the sound on air. Hosts can undo the reset.
 //
+// A processor with more than one program (preset) gets a preset menu left of the reset
+// button: choosing one loads it (setCurrentProgram). The reset goes to the plugin's
+// defaults, not to the chosen preset, and the menu then shows the first program.
+//
 // The editor brings EZM's look (EzmTheme.h) along: it sets it on itself, so it looks the
 // same in any host, whatever the host's default look is.
-class ParameterEditor final : public juce::AudioProcessorEditor, private juce::Timer
+class ParameterEditor final : public juce::AudioProcessorEditor, private juce::Timer, private juce::AudioProcessorListener
 {
 public:
     static constexpr const char* kResetText = "Reset to defaults";
@@ -105,13 +109,30 @@ public:
         reset_.setTooltip("Sets all controls back to their default values (click twice).");
         reset_.onClick = [this] { resetClicked(); };
         addAndMakeVisible(reset_);
-        setSize(560, 24 + static_cast<int>(rows_.size()) * kRowHeight + kFooterHeight);
+        if (owner.getNumPrograms() > 1) {
+            for (int i = 0; i < owner.getNumPrograms(); ++i) presets_.addItem(owner.getProgramName(i), i + 1);
+            presets_.setSelectedId(owner.getCurrentProgram() + 1, juce::dontSendNotification);
+            presets_.setTooltip("Loads a preset: all controls change to its values.");
+            presets_.onChange = [this] {
+                if (const int id = presets_.getSelectedId(); id > 0) processor.setCurrentProgram(id - 1);
+            };
+            addAndMakeVisible(presets_);
+            owner.addListener(this);
+        }
+        // Many controls: rows a little closer, so the window still fits a laptop screen.
+        rowHeight_ = rows_.size() > 14 ? 36 : 44;
+        setSize(560, 24 + static_cast<int>(rows_.size()) * rowHeight_ + kFooterHeight);
     }
 
-    ~ParameterEditor() override { setLookAndFeel(nullptr); }
+    ~ParameterEditor() override
+    {
+        processor.removeListener(this);
+        setLookAndFeel(nullptr);
+    }
 
-    // The reset button, for tests.
+    // The reset button and the preset menu, for tests.
     juce::TextButton& resetButton() noexcept { return reset_; }
+    juce::ComboBox& presetMenu() noexcept { return presets_; }
     bool resetArmed() const noexcept { return armed_; }
 
     void paint(juce::Graphics& g) override { g.fillAll(getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId)); }
@@ -120,7 +141,7 @@ public:
     {
         auto area = getLocalBounds().reduced(12);
         for (auto& row : rows_) {
-            auto r = area.removeFromTop(kRowHeight).reduced(0, 5);
+            auto r = area.removeFromTop(rowHeight_).reduced(0, rowHeight_ > 40 ? 5 : 4);
             row->name.setBounds(r.removeFromLeft(130));
             r.removeFromLeft(10);
             row->unit.setBounds(r.removeFromRight(36));
@@ -129,10 +150,11 @@ public:
         }
         auto footer = area.removeFromTop(kFooterHeight).withTrimmedTop(10);
         reset_.setBounds(footer.removeFromRight(170));
+        footer.removeFromRight(10);
+        presets_.setBounds(footer.removeFromRight(170));
     }
 
 private:
-    static constexpr int kRowHeight = 44;
     static constexpr int kFooterHeight = 40;
 
     void resetClicked()
@@ -145,7 +167,24 @@ private:
         stopTimer();
         setArmed(false);
         resetToDefaults(processor);
+        if (processor.getNumPrograms() > 1) processor.setCurrentProgram(0); // values already reset
+        showProgram();
     }
+
+    void showProgram()
+    {
+        if (processor.getNumPrograms() > 1) presets_.setSelectedId(processor.getCurrentProgram() + 1, juce::dontSendNotification);
+    }
+
+    // The host or a restored session may change the program: show it (on the message thread).
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override
+    {
+        if (!details.programChanged) return;
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ParameterEditor>(this)] {
+            if (safe != nullptr) safe->showProgram();
+        });
+    }
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
 
     void timerCallback() override
     {
@@ -173,6 +212,8 @@ private:
     ezm::theme::LookAndFeel lookAndFeel_; // first: the children below go before it
     std::vector<std::unique_ptr<Row>> rows_;
     juce::TextButton reset_;
+    juce::ComboBox presets_;
+    int rowHeight_ = 44;
     bool armed_ = false;
     // Plugin windows have their own peer, so the host's tooltip window does not reach
     // them: the editor brings its own.

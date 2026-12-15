@@ -8,12 +8,21 @@
 
 namespace {
 
+// A frequency range in whole Hz on a log-like scale (the geometric middle at the centre).
+juce::NormalisableRange<float> hzRange(float from, float to)
+{
+    juce::NormalisableRange<float> r(from, to, 1.0f);
+    r.setSkewForCentre(std::sqrt(from * to));
+    return r;
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout parameterLayout()
 {
     using F = juce::AudioParameterFloat;
     using juce::NormalisableRange;
     using ezm::ui::percent;
     const auto db = ezm::ui::unit("dB");
+    const auto hz = ezm::ui::unit("Hz", 0);
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
     p.push_back(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{ "mode", 1 }, "Clean mode",
                                                              juce::StringArray{ "Live (5 ms)", "Studio (30 ms)" }, 0));
@@ -34,11 +43,49 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameterLayout()
     p.push_back(std::make_unique<F>(juce::ParameterID{ "warmth", 1 }, "Warmth", NormalisableRange<float>(0.0f, 1.0f), 0.4f,
                                     percent()));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "body", 1 }, "Body", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 4.5f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "bodyfreq", 1 }, "Body freq", hzRange(60.0f, 300.0f), 110.0f, hz));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "lowmid", 1 }, "Low-mid", NormalisableRange<float>(-9.0f, 6.0f, 0.1f), -3.0f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "lowmidfreq", 1 }, "Low-mid freq", hzRange(200.0f, 800.0f), 380.0f, hz));
+    // Narrow cuts for a bare room's resonances (Q 8); 0 dB: off.
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "res1", 1 }, "Room notch 1", NormalisableRange<float>(-12.0f, 0.0f, 0.1f), 0.0f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "res1freq", 1 }, "Notch 1 freq", hzRange(150.0f, 1000.0f), 400.0f, hz));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "res2", 1 }, "Room notch 2", NormalisableRange<float>(-12.0f, 0.0f, 0.1f), 0.0f, db));
+    p.push_back(std::make_unique<F>(juce::ParameterID{ "res2freq", 1 }, "Notch 2 freq", hzRange(150.0f, 1000.0f), 600.0f, hz));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "presence", 1 }, "Presence", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 2.5f, db));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "air", 1 }, "Air", NormalisableRange<float>(-6.0f, 9.0f, 0.1f), 1.5f, db));
     p.push_back(std::make_unique<F>(juce::ParameterID{ "output", 1 }, "Output", NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, db));
     return { p.begin(), p.end() };
+}
+
+// Presets: plain parameter values; a parameter a preset leaves out goes to its default.
+// "Man" and "Woman" are tuned for one bare, untreated room (resonances near 390 and 440 Hz,
+// a 500 .. 630 Hz bump, some reverb) and a microphone gain where normal speech peaks near
+// -30 dBFS and typing or headphone bleed stays under about -41 dBFS.
+struct Preset
+{
+    const char* name;
+    std::vector<std::pair<const char*, float>> values;
+};
+
+const std::vector<Preset>& presets()
+{
+    static const std::vector<Preset> list{
+        { "Default", {} },
+        // Extra warm with a big low end, clear: weight at 140 Hz (above the plosives, under
+        // the 200 .. 600 Hz mud), the room's resonances and the low-mid bump cut out.
+        { "Man", { { "clean", 0.4f }, { "gate", 0.45f }, { "gatethreshold", -46.0f }, { "lowcut", 95.0f }, { "deess", 0.5f },
+                   { "comp", 0.6f }, { "warmth", 0.8f }, { "body", 7.0f }, { "bodyfreq", 140.0f }, { "lowmid", -6.0f },
+                   { "lowmidfreq", 560.0f }, { "res1", -8.0f }, { "res1freq", 390.0f }, { "res2", -6.0f }, { "res2freq", 439.0f },
+                   { "presence", 5.5f }, { "air", 3.5f }, { "output", 0.0f } } },
+        // Full and warm but very clear: body near the fundamental of a higher voice
+        // (210 Hz), a higher low cut, more presence and air, the room cuts shallower
+        // (they lie near her second harmonic).
+        { "Woman", { { "clean", 0.4f }, { "gate", 0.45f }, { "gatethreshold", -46.0f }, { "lowcut", 110.0f }, { "deess", 0.5f },
+                     { "comp", 0.6f }, { "warmth", 0.6f }, { "body", 5.5f }, { "bodyfreq", 210.0f }, { "lowmid", -5.0f },
+                     { "lowmidfreq", 640.0f }, { "res1", -5.0f }, { "res1freq", 390.0f }, { "res2", -6.0f }, { "res2freq", 439.0f },
+                     { "presence", 5.0f }, { "air", 6.5f }, { "output", 0.0f } } },
+    };
+    return list;
 }
 
 } // namespace
@@ -57,10 +104,35 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return "Warm broadcast"; }
+    int getNumPrograms() override { return static_cast<int>(presets().size()); }
+    int getCurrentProgram() override { return program_; }
+    // Loads a preset into the parameters (each change a host gesture, like a user edit).
+    // Choosing the preset that is already current changes nothing: a host that sets the
+    // program while it restores a session does not overwrite the restored values.
+    void setCurrentProgram(int index) override
+    {
+        index = juce::jlimit(0, getNumPrograms() - 1, index);
+        if (index == program_) return;
+        program_ = index;
+        state_.state.setProperty("program", index, nullptr);
+        const auto& preset = presets()[static_cast<std::size_t>(index)];
+        for (auto* p : getParameters()) {
+            auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
+            if (ranged == nullptr) continue;
+            float value = ranged->getDefaultValue();
+            for (const auto& [id, plain] : preset.values)
+                if (ranged->getParameterID() == id) value = ranged->convertTo0to1(plain);
+            if (ranged->getValue() == value) continue;
+            ranged->beginChangeGesture();
+            ranged->setValueNotifyingHost(value);
+            ranged->endChangeGesture();
+        }
+        updateHostDisplay(ChangeDetails().withProgramChanged(true));
+    }
+    const juce::String getProgramName(int index) override
+    {
+        return index >= 0 && index < getNumPrograms() ? presets()[static_cast<std::size_t>(index)].name : "";
+    }
     void changeProgramName(int, const juce::String&) override {}
 
     bool isBusesLayoutSupported(const BusesLayout& layout) const override
@@ -98,7 +170,12 @@ public:
     void setStateInformation(const void* data, int size) override
     {
         if (auto xml = getXmlFromBinary(data, size))
-            if (xml->hasTagName(state_.state.getType())) state_.replaceState(juce::ValueTree::fromXml(*xml));
+            if (xml->hasTagName(state_.state.getType())) {
+                state_.replaceState(juce::ValueTree::fromXml(*xml));
+                // Only which preset was chosen last; the saved values stay as they are.
+                program_ = juce::jlimit(0, getNumPrograms() - 1, static_cast<int>(state_.state.getProperty("program", 0)));
+                updateHostDisplay(ChangeDetails().withProgramChanged(true));
+            }
     }
 
 private:
@@ -115,7 +192,13 @@ private:
         p.comp = v("comp");
         p.warmth = v("warmth");
         p.bodyDb = v("body");
+        p.bodyHz = v("bodyfreq");
         p.lowMidDb = v("lowmid");
+        p.lowMidHz = v("lowmidfreq");
+        p.res1Db = v("res1");
+        p.res1Hz = v("res1freq");
+        p.res2Db = v("res2");
+        p.res2Hz = v("res2freq");
         p.presenceDb = v("presence");
         p.airDb = v("air");
         p.outputDb = v("output");
@@ -123,6 +206,7 @@ private:
     }
 
     juce::AudioProcessorValueTreeState state_{ *this, nullptr, "VoiceStrip", parameterLayout() };
+    int program_ = 0;
     ezm::fx::VoiceStrip dsp_;
 };
 

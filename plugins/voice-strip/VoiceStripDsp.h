@@ -17,7 +17,8 @@
 //     Studio - RNNoise neural suppression, 30 ms: also non-steady noise (keys, traffic).
 //  2. Broadcast voice, in the manner of classic radio voice processors (a warm, close
 //     "radio" voice): de-esser, soft-knee compressor, a touch of even-harmonic warmth,
-//     EQ (low body, boxy low-mid cut, presence, air) and a peak limiter.
+//     EQ (low body, boxy low-mid cut, two narrow room-resonance cuts, presence, air) and
+//     a peak limiter.
 // Mono or stereo; the dynamics are linked across channels.
 namespace ezm::fx {
 
@@ -31,8 +32,14 @@ struct VoiceStripParams
     float deEss = 0.5f;        // 0 .. 1
     float comp = 0.6f;         // 0 .. 1 (threshold and ratio together; 0.6: -34 dB, 3:1)
     float warmth = 0.4f;       // even-harmonic saturation (0 .. 1)
-    float bodyDb = 4.5f;       // bell ~110 Hz
-    float lowMidDb = -3.0f;    // bell ~380 Hz (boxiness)
+    float bodyDb = 4.5f;       // bell at bodyHz
+    float bodyHz = 110.0f;     // 60 .. 300 Hz
+    float lowMidDb = -3.0f;    // bell at lowMidHz (boxiness)
+    float lowMidHz = 380.0f;   // 200 .. 800 Hz
+    float res1Db = 0.0f;       // narrow cut at res1Hz (a room resonance), 0 .. -12 dB; 0: off
+    float res1Hz = 400.0f;     // 150 .. 1000 Hz
+    float res2Db = 0.0f;       // a second one
+    float res2Hz = 600.0f;
     float presenceDb = 2.5f;   // bell ~4 kHz
     float airDb = 1.5f;        // high shelf ~10 kHz
     float outputDb = 0.0f;
@@ -96,11 +103,56 @@ private:
     bool open_ = false;
 };
 
+// The broadcast EQ after the dynamics: body, low-mid, two narrow room-resonance cuts,
+// presence and air, per channel. A parameter change glides (~20 ms; frequencies on a log
+// scale) and the coefficients follow every kStep samples, so sweeping a deep, narrow cut
+// or typing a new frequency does not click.
+class BroadcastEq
+{
+public:
+    static constexpr int kBands = 6, kStep = 16;
+    static constexpr double kResonanceQ = 8.0;
+    void prepare(double fs, int numChannels);
+    void setParams(const VoiceStripParams& p) noexcept; // the targets
+    // Call once per sample frame, before process() for each channel.
+    void tick() noexcept
+    {
+        if (moving_ && ++count_ >= kStep) glide();
+    }
+    float process(int channel, float x) noexcept
+    {
+        auto& b = bands_[static_cast<std::size_t>(channel)];
+        for (auto& f : b) x = f.process(x);
+        return x;
+    }
+    // The bands for a parameter set, for responses (tests, displays).
+    static std::array<Biquad, kBands> design(double fs, const VoiceStripParams& p);
+
+private:
+    // bodyHz, bodyDb, lowMidHz, lowMidDb, res1Hz, res1Db, res2Hz, res2Db, presenceDb, airDb
+    using Settings = std::array<float, 10>;
+    static Settings settingsOf(const VoiceStripParams& p) noexcept;
+    static std::array<Biquad, kBands> design(double fs, const Settings& s);
+    void glide() noexcept;
+    void apply() noexcept;
+
+    double fs_ = 48000.0;
+    int channels_ = 1, count_ = 0;
+    bool moving_ = false, primed_ = false;
+    float glideCoef_ = 1.0f;
+    Settings target_{}, current_{};
+    std::array<std::array<Biquad, kBands>, 2> bands_{};
+};
+
 class VoiceStrip
 {
 public:
     void prepare(double sampleRate, int numChannels);
-    void setParams(const VoiceStripParams& p) noexcept { params_ = p; }
+    void setParams(const VoiceStripParams& p) noexcept
+    {
+        params_ = p;
+        eq_.setParams(p);
+    }
     void process(float* const* channels, int numSamples) noexcept;
     int latencySamples() const noexcept;
     float gainReductionDb() const noexcept { return grDb_; } // compressor, for metering
@@ -116,7 +168,7 @@ public:
 private:
     struct Channel
     {
-        Biquad lowCut, body, lowMid, presence, air;
+        Biquad lowCut;
         Biquad splitLow[2], splitHigh[2]; // Linkwitz-Riley 4th order at 5 kHz (de-esser)
         Biquad warmthHp[2];                 // keeps the harmonics' slow envelope (sub-bass) out
         SpectralDenoiser denoiser;
@@ -126,12 +178,13 @@ private:
     VoiceStripParams params_;
     std::vector<Channel> channels_;
     VoiceGate gate_;
+    BroadcastEq eq_;
     std::vector<float> gateDelay_; // gate gains, delayed to line up with the cleaned signal
     int gateDelayPos_ = 0, gateDelayApplied_ = -1, limHold_ = 0;
     std::unique_ptr<VoiceClean> studio_;
-    float lowCutApplied_ = -1.0f, eqApplied_[4] = { -99, -99, -99, -99 };
+    float lowCutApplied_ = -1.0f;
     float expander_ = 1.0f;
-    float sibilance_ = 0.0f, level_ = 0.0f, compGain_ = 1.0f, limiter_ = 0.0f, grDb_ = 0.0f;
+    float sibilance_ = 0.0f, voiceLevel_ = 0.0f, level_ = 0.0f, compGain_ = 1.0f, limiter_ = 0.0f, grDb_ = 0.0f;
 };
 
 } // namespace ezm::fx

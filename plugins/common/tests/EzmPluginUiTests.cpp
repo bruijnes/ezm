@@ -39,10 +39,14 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    int getNumPrograms() override { return programs; }
+    int getCurrentProgram() override { return current; }
+    void setCurrentProgram(int index) override
+    {
+        current = index;
+        if (index == 1) set("mix", 0.1f);
+    }
+    const juce::String getProgramName(int index) override { return index == 0 ? "Default" : "Low mix"; }
     void changeProgramName(int, const juce::String&) override {}
     void prepareToPlay(double, int) override {}
     void releaseResources() override {}
@@ -54,6 +58,7 @@ public:
     juce::AudioProcessorParameter* getBypassParameter() const override { return state.getParameter("bypass"); }
 
     juce::AudioProcessorValueTreeState state{ *this, nullptr, "STATE", layout() };
+    int programs = 1, current = 0;
 
     float value(const char* id) const { return state.getRawParameterValue(id)->load(); }
     void set(const char* id, float plain)
@@ -159,4 +164,38 @@ TEST_CASE("plugin ui: reset button needs two clicks and updates the controls")
     CHECK_NEAR(sliders[2]->getValue(), 80.0, 1e-3);
     CHECK_NEAR(sliders[3]->getValue(), 1.0, 1e-6);
     CHECK(combos[0]->getSelectedItemIndex() == 0);
+}
+
+TEST_CASE("plugin ui: preset menu loads a program; reset goes back to the defaults")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    TestProcessor proc;
+    proc.programs = 2;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
+    auto* ed = dynamic_cast<ezm::ui::ParameterEditor*>(editor.get());
+    CHECK(ed != nullptr);
+    if (ed == nullptr) return;
+    CHECK(ed->presetMenu().isVisible());
+    CHECK(ed->presetMenu().getNumItems() == 2);
+    CHECK(ed->presetMenu().getText() == "Default");
+
+    ed->presetMenu().setSelectedId(2, juce::sendNotificationSync); // as a user choosing "Low mix"
+    CHECK(proc.current == 1);
+    CHECK_NEAR(proc.value("mix"), 0.1, 1e-6);
+
+    ed->resetButton().onClick();
+    ed->resetButton().onClick();
+    CHECK_NEAR(proc.value("mix"), 0.7, 1e-6);
+    CHECK(proc.current == 0);
+    CHECK(ed->presetMenu().getText() == "Default");
+}
+
+TEST_CASE("plugin ui: no preset menu for a single program")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    TestProcessor proc;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
+    auto* ed = dynamic_cast<ezm::ui::ParameterEditor*>(editor.get());
+    CHECK(ed != nullptr);
+    if (ed != nullptr) CHECK(!ed->presetMenu().isVisible());
 }

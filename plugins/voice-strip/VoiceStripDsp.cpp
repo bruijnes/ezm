@@ -218,19 +218,87 @@ float VoiceGate::process(const float* const* x, int i) noexcept
     return gain_;
 }
 
+// --- BroadcastEq ---------------------------------------------------------------------
+
+// Body is a bell, not a shelf: warmth around 110 Hz without lifting the rumble below the
+// low cut (proximity-effect warmth without boom); the boxy 300 .. 500 Hz goes down a
+// little; presence sits where a voice cuts through (~4 kHz). The two resonance cuts are
+// narrow (Q 8, about 1/6 octave): a bare room's modes stand a few dB above the voice's own
+// spectrum over a few tens of Hz, and a cut that narrow takes them out without thinning
+// the voice around them.
+BroadcastEq::Settings BroadcastEq::settingsOf(const VoiceStripParams& p) noexcept
+{
+    return { std::clamp(p.bodyHz, 40.0f, 300.0f), p.bodyDb, std::clamp(p.lowMidHz, 100.0f, 1500.0f), p.lowMidDb,
+             std::clamp(p.res1Hz, 80.0f, 2000.0f), std::min(0.0f, p.res1Db), std::clamp(p.res2Hz, 80.0f, 2000.0f), std::min(0.0f, p.res2Db),
+             p.presenceDb, p.airDb };
+}
+
+std::array<Biquad, BroadcastEq::kBands> BroadcastEq::design(double fs, const Settings& s)
+{
+    return { Biquad::peak(fs, s[0], 1.1, s[1]), Biquad::peak(fs, s[2], 1.1, s[3]),
+             Biquad::peak(fs, s[4], kResonanceQ, s[5]), Biquad::peak(fs, s[6], kResonanceQ, s[7]),
+             Biquad::peak(fs, 4000.0, 0.9, s[8]), Biquad::highShelf(fs, 10000.0, s[9]) };
+}
+
+std::array<Biquad, BroadcastEq::kBands> BroadcastEq::design(double fs, const VoiceStripParams& p)
+{
+    return design(fs, settingsOf(p));
+}
+
+void BroadcastEq::prepare(double fs, int numChannels)
+{
+    fs_ = fs;
+    channels_ = std::clamp(numChannels, 1, 2);
+    for (auto& b : bands_)
+        for (auto& f : b) f.reset();
+    glideCoef_ = 1.0f - std::exp(-static_cast<float>(kStep / (fs * 0.020)));
+    current_ = target_;
+    apply();
+    moving_ = primed_ = false;
+    count_ = 0;
+}
+
+void BroadcastEq::setParams(const VoiceStripParams& p) noexcept
+{
+    target_ = settingsOf(p);
+    if (!primed_) { // the first parameters after prepare() apply at once
+        current_ = target_;
+        apply();
+        primed_ = true;
+    }
+    moving_ = current_ != target_;
+}
+
+void BroadcastEq::glide() noexcept
+{
+    count_ = 0;
+    bool done = true;
+    for (std::size_t k = 0; k < current_.size(); ++k) {
+        float& c = current_[k];
+        const float t = target_[k];
+        if (k % 2 == 0 && k < 8) { // a frequency: glide on a log scale
+            c = std::exp(std::log(c) + glideCoef_ * (std::log(t) - std::log(c)));
+            if (std::abs(c - t) < 0.0005f * t) c = t;
+        } else {
+            c += glideCoef_ * (t - c);
+            if (std::abs(c - t) < 0.005f) c = t;
+        }
+        done = done && c == t;
+    }
+    apply();
+    moving_ = !done;
+}
+
+void BroadcastEq::apply() noexcept
+{
+    const auto d = design(fs_, current_);
+    for (int ch = 0; ch < channels_; ++ch) // new coefficients, the filters' state carries on
+        for (std::size_t k = 0; k < d.size(); ++k) bands_[static_cast<std::size_t>(ch)][k].setCoefficients(d[k]);
+}
+
 // --- VoiceStrip ----------------------------------------------------------------------
 
 namespace {
-
-// The broadcast EQ. Body is a bell, not a shelf: warmth around 110 Hz without lifting the
-// rumble below the low cut (proximity-effect warmth without boom); the boxy 300 .. 500 Hz
-// goes down a little; presence sits where a voice cuts through (~4 kHz).
-struct Eq { Biquad body, lowMid, presence, air; };
-Eq makeEq(double fs, const VoiceStripParams& p)
-{
-    return { Biquad::peak(fs, 110.0, 1.1, p.bodyDb), Biquad::peak(fs, 380.0, 1.1, p.lowMidDb),
-             Biquad::peak(fs, 4000.0, 0.9, p.presenceDb), Biquad::highShelf(fs, 10000.0, p.airDb) };
-}
 
 Biquad makeLowCut(double fs, float hz) { return Biquad::highpass(fs, std::clamp(hz, 20.0f, 300.0f)); }
 
@@ -238,9 +306,9 @@ Biquad makeLowCut(double fs, float hz) { return Biquad::highpass(fs, std::clamp(
 
 double VoiceStrip::eqResponseDb(double sampleRate, const VoiceStripParams& p, double hz)
 {
-    const auto eq = makeEq(sampleRate, p);
-    return makeLowCut(sampleRate, p.lowCutHz).magnitudeDb(sampleRate, hz) + eq.body.magnitudeDb(sampleRate, hz)
-         + eq.lowMid.magnitudeDb(sampleRate, hz) + eq.presence.magnitudeDb(sampleRate, hz) + eq.air.magnitudeDb(sampleRate, hz);
+    double db = makeLowCut(sampleRate, p.lowCutHz).magnitudeDb(sampleRate, hz);
+    for (const auto& f : BroadcastEq::design(sampleRate, p)) db += f.magnitudeDb(sampleRate, hz);
+    return db;
 }
 
 void VoiceStrip::prepare(double sampleRate, int numChannels)
@@ -256,6 +324,7 @@ void VoiceStrip::prepare(double sampleRate, int numChannels)
         }
     }
     gate_.prepare(fs_, static_cast<int>(channels_.size()));
+    eq_.prepare(fs_, static_cast<int>(channels_.size()));
     studio_ = std::make_unique<VoiceClean>();
     studio_->prepare(fs_, static_cast<int>(channels_.size()));
     gateDelay_.assign(static_cast<std::size_t>(VoiceClean::kLatency + 1), 1.0f);
@@ -263,9 +332,8 @@ void VoiceStrip::prepare(double sampleRate, int numChannels)
     gateDelayApplied_ = -1;
     limHold_ = 0;
     lowCutApplied_ = -1.0f;
-    for (float& e : eqApplied_) e = -99.0f;
     expander_ = 1.0f;
-    sibilance_ = level_ = limiter_ = grDb_ = 0.0f;
+    sibilance_ = voiceLevel_ = level_ = limiter_ = grDb_ = 0.0f;
     compGain_ = 1.0f;
 }
 
@@ -284,19 +352,6 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
     if (p.lowCutHz != lowCutApplied_) {
         for (auto& c : channels_) c.lowCut.setCoefficients(makeLowCut(fs_, p.lowCutHz));
         lowCutApplied_ = p.lowCutHz;
-    }
-    if (p.bodyDb != eqApplied_[0] || p.lowMidDb != eqApplied_[1] || p.presenceDb != eqApplied_[2] || p.airDb != eqApplied_[3]) {
-        const auto eq = makeEq(fs_, p);
-        for (auto& c : channels_) { // new coefficients, the filters' state carries on
-            c.body.setCoefficients(eq.body);
-            c.lowMid.setCoefficients(eq.lowMid);
-            c.presence.setCoefficients(eq.presence);
-            c.air.setCoefficients(eq.air);
-        }
-        eqApplied_[0] = p.bodyDb;
-        eqApplied_[1] = p.lowMidDb;
-        eqApplied_[2] = p.presenceDb;
-        eqApplied_[3] = p.airDb;
     }
 
     // --- Stage 1: clean ---------------------------------------------------------------
@@ -349,7 +404,10 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
 
     // --- Stage 2: broadcast voice -----------------------------------------------------
     const float deEss = std::clamp(p.deEss, 0.0f, 1.0f);
-    const float sThreshDb = -18.0f - 18.0f * deEss;
+    // Sibilance is a loud high band, either in level (-18 .. -36 dBFS) or against the voice
+    // below 5 kHz (6 .. -6 dB above it): the latter works at any microphone gain, also at a
+    // low one where the level alone never reaches the threshold.
+    const float sThreshDb = -18.0f - 18.0f * deEss, sRelativeDb = 6.0f - 12.0f * deEss;
     // Compress: 0 = -16 dB at 1.5:1 .. 0.6 = -34 dB at 3:1 .. 1 = -46 dB at 4:1 (RMS over
     // ~10 ms). At 0.6 a voice peaking at -19 dBFS gets a few dB of reduction, louder speech
     // more. The makeup is the reduction at about -5 dBFS RMS: normal speech (~-28 dBFS RMS)
@@ -362,6 +420,7 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
     const float release = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.120));
     const float sDetect = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.002));
     const float sRelease = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.060));
+    const float vRelease = 1.0f - std::exp(-1.0f / static_cast<float>(fs_ * 0.020)); // the voice before an s fades fast
     // Warmth: a little second harmonic (and the soft intermodulation that comes with it),
     // as from a transformer or tube stage. Made from the band below 5 kHz only, so the
     // harmonics stay below 10 kHz: no aliasing, no oversampling needed.
@@ -375,16 +434,19 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
     for (int i = 0; i < numSamples; ++i) {
         // De-esser: split at 5 kHz (Linkwitz-Riley: low + high sum flat), the sibilant
         // level in the high band turns down that band only.
-        float sib = 0.0f, lvl = 0.0f;
+        float sib = 0.0f, voice = 0.0f, lvl = 0.0f;
         float lows[2] = {}, highs[2] = {};
         for (int ch = 0; ch < nch; ++ch) {
             auto& c = channels_[static_cast<std::size_t>(ch)];
             lows[ch] = c.splitLow[1].process(c.splitLow[0].process(io[ch][i]));
             highs[ch] = c.splitHigh[1].process(c.splitHigh[0].process(io[ch][i]));
             sib = std::max(sib, std::abs(highs[ch]));
+            voice = std::max(voice, std::abs(lows[ch]));
         }
         sibilance_ += (sib > sibilance_ ? sDetect : sRelease) * (sib - sibilance_);
-        const float overS = std::max(0.0f, gainToDb(sibilance_) - sThreshDb);
+        voiceLevel_ += (voice > voiceLevel_ ? sDetect : vRelease) * (voice - voiceLevel_);
+        const float overS = std::max({ 0.0f, gainToDb(sibilance_) - sThreshDb,
+                                       gainToDb(sibilance_ / std::max(voiceLevel_, 1e-9f)) - sRelativeDb });
         const float sGain = deEss > 0.0f ? dbToGain(-std::min(12.0f, overS * 0.7f)) : 1.0f;
         for (int ch = 0; ch < nch; ++ch) {
             // LR4 sums to an all-pass: with sGain = 1 the signal is unchanged in level.
@@ -404,6 +466,7 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
         maxGr = std::max(maxGr, grDb);
 
         float peak = 0.0f;
+        eq_.tick();
         for (int ch = 0; ch < nch; ++ch) {
             auto& c = channels_[static_cast<std::size_t>(ch)];
             float v = io[ch][i] * compGain_;
@@ -411,7 +474,7 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
                 const float low = lows[ch] * compGain_;
                 v += c.warmthHp[1].process(c.warmthHp[0].process(warmth * low * low));
             }
-            v = c.air.process(c.presence.process(c.lowMid.process(c.body.process(v)))) * outGain;
+            v = eq_.process(ch, v) * outGain;
             io[ch][i] = v;
             peak = std::max(peak, std::abs(v));
         }
