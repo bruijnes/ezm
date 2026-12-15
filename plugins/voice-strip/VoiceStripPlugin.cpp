@@ -74,16 +74,16 @@ const std::vector<Preset>& presets()
         // Extra warm with a big low end, clear: weight at 140 Hz (above the plosives, under
         // the 200 .. 600 Hz mud), the room's resonances and the low-mid bump cut out.
         { "Man", { { "clean", 0.4f }, { "gate", 0.45f }, { "gatethreshold", -46.0f }, { "lowcut", 95.0f }, { "deess", 0.5f },
-                   { "comp", 0.6f }, { "warmth", 0.8f }, { "body", 7.0f }, { "bodyfreq", 140.0f }, { "lowmid", -6.0f },
-                   { "lowmidfreq", 560.0f }, { "res1", -8.0f }, { "res1freq", 390.0f }, { "res2", -6.0f }, { "res2freq", 439.0f },
-                   { "presence", 5.5f }, { "air", 3.5f }, { "output", 0.0f } } },
+                   { "comp", 0.6f }, { "warmth", 0.7f }, { "body", 5.0f }, { "bodyfreq", 125.0f }, { "lowmid", -4.5f },
+                   { "lowmidfreq", 600.0f }, { "res1", -6.0f }, { "res1freq", 390.0f }, { "res2", -5.0f }, { "res2freq", 439.0f },
+                   { "presence", 4.5f }, { "air", 2.0f }, { "output", 0.0f } } },
         // Full and warm but very clear: body near the fundamental of a higher voice
         // (210 Hz), a higher low cut, more presence and air, the room cuts shallower
         // (they lie near her second harmonic).
         { "Woman", { { "clean", 0.4f }, { "gate", 0.45f }, { "gatethreshold", -46.0f }, { "lowcut", 110.0f }, { "deess", 0.5f },
-                     { "comp", 0.6f }, { "warmth", 0.6f }, { "body", 5.5f }, { "bodyfreq", 210.0f }, { "lowmid", -5.0f },
-                     { "lowmidfreq", 640.0f }, { "res1", -5.0f }, { "res1freq", 390.0f }, { "res2", -6.0f }, { "res2freq", 439.0f },
-                     { "presence", 5.0f }, { "air", 6.5f }, { "output", 0.0f } } },
+                     { "comp", 0.6f }, { "warmth", 0.5f }, { "body", 4.0f }, { "bodyfreq", 200.0f }, { "lowmid", -3.0f },
+                     { "lowmidfreq", 640.0f }, { "res1", -4.0f }, { "res1freq", 390.0f }, { "res2", -4.0f }, { "res2freq", 439.0f },
+                     { "presence", 3.0f }, { "air", 3.0f }, { "output", 1.5f } } },
     };
     return list;
 }
@@ -118,7 +118,8 @@ public:
         const auto& preset = presets()[static_cast<std::size_t>(index)];
         for (auto* p : getParameters()) {
             auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
-            if (ranged == nullptr) continue;
+            // The clean mode changes the latency: a preset is about the sound, it keeps the mode.
+            if (ranged == nullptr || ranged->getParameterID() == "mode") continue;
             float value = ranged->getDefaultValue();
             for (const auto& [id, plain] : preset.values)
                 if (ranged->getParameterID() == id) value = ranged->convertTo0to1(plain);

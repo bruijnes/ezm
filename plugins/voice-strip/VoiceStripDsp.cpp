@@ -405,9 +405,11 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
     // --- Stage 2: broadcast voice -----------------------------------------------------
     const float deEss = std::clamp(p.deEss, 0.0f, 1.0f);
     // Sibilance is a loud high band, either in level (-18 .. -36 dBFS) or against the voice
-    // below 5 kHz (6 .. -6 dB above it): the latter works at any microphone gain, also at a
-    // low one where the level alone never reaches the threshold.
-    const float sThreshDb = -18.0f - 18.0f * deEss, sRelativeDb = 6.0f - 12.0f * deEss;
+    // below 5 kHz (9 .. -3 dB above it; +3 at 0.5: an s clearly above the voice): the latter
+    // works at any microphone gain, also at a low one where the level alone never reaches the
+    // threshold. Only above kSibilanceFloorDb, so the noise floor in pauses does not breathe.
+    const float sThreshDb = -18.0f - 18.0f * deEss, sRelativeDb = 9.0f - 12.0f * deEss;
+    constexpr float kSibilanceFloorDb = -54.0f;
     // Compress: 0 = -16 dB at 1.5:1 .. 0.6 = -34 dB at 3:1 .. 1 = -46 dB at 4:1 (RMS over
     // ~10 ms). At 0.6 a voice peaking at -19 dBFS gets a few dB of reduction, louder speech
     // more. The makeup is the reduction at about -5 dBFS RMS: normal speech (~-28 dBFS RMS)
@@ -445,8 +447,10 @@ void VoiceStrip::process(float* const* io, int numSamples) noexcept
         }
         sibilance_ += (sib > sibilance_ ? sDetect : sRelease) * (sib - sibilance_);
         voiceLevel_ += (voice > voiceLevel_ ? sDetect : vRelease) * (voice - voiceLevel_);
-        const float overS = std::max({ 0.0f, gainToDb(sibilance_) - sThreshDb,
-                                       gainToDb(sibilance_ / std::max(voiceLevel_, 1e-9f)) - sRelativeDb });
+        const float sibDb = gainToDb(sibilance_);
+        const float relative = sibDb > kSibilanceFloorDb
+                                   ? gainToDb(sibilance_ / std::max(voiceLevel_, 1e-9f)) - sRelativeDb : 0.0f;
+        const float overS = std::max({ 0.0f, sibDb - sThreshDb, relative });
         const float sGain = deEss > 0.0f ? dbToGain(-std::min(12.0f, overS * 0.7f)) : 1.0f;
         for (int ch = 0; ch < nch; ++ch) {
             // LR4 sums to an all-pass: with sGain = 1 the signal is unchanged in level.

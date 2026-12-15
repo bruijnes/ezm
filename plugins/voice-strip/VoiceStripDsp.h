@@ -111,7 +111,7 @@ class BroadcastEq
 {
 public:
     static constexpr int kBands = 6, kStep = 16;
-    static constexpr double kResonanceQ = 8.0;
+    static constexpr double kResonanceQ = 12.0;
     void prepare(double fs, int numChannels);
     void setParams(const VoiceStripParams& p) noexcept; // the targets
     // Call once per sample frame, before process() for each channel.
@@ -140,7 +140,7 @@ private:
     int channels_ = 1, count_ = 0;
     bool moving_ = false, primed_ = false;
     float glideCoef_ = 1.0f;
-    Settings target_{}, current_{};
+    Settings target_ = settingsOf(VoiceStripParams{}), current_ = target_;
     std::array<std::array<Biquad, kBands>, 2> bands_{};
 };
 
