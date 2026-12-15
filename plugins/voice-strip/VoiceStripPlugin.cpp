@@ -71,12 +71,12 @@ const std::vector<Preset>& presets()
 {
     static const std::vector<Preset> list{
         { "Default", {} },
-        // Extra warm with a big low end, clear: weight at 140 Hz (above the plosives, under
-        // the 200 .. 600 Hz mud), the room's resonances and the low-mid bump cut out.
-        { "Man", { { "clean", 0.4f }, { "gate", 0.45f }, { "gatethreshold", -46.0f }, { "lowcut", 95.0f }, { "deess", 0.5f },
-                   { "comp", 0.6f }, { "warmth", 0.7f }, { "body", 5.0f }, { "bodyfreq", 125.0f }, { "lowmid", -4.5f },
-                   { "lowmidfreq", 600.0f }, { "res1", -6.0f }, { "res1freq", 390.0f }, { "res2", -5.0f }, { "res2freq", 439.0f },
-                   { "presence", 4.5f }, { "air", 2.0f }, { "output", 0.0f } } },
+        // A thick, deep broadcast voice: weight at 100 Hz, full warmth and denser compression,
+        // the room's resonances and the low-mid bump cut out; output -1.5 dB for the limiter.
+        { "Man", { { "clean", 0.4f }, { "gate", 0.45f }, { "gatethreshold", -46.0f }, { "lowcut", 80.0f }, { "deess", 0.5f },
+                   { "comp", 0.75f }, { "warmth", 1.0f }, { "body", 8.0f }, { "bodyfreq", 100.0f }, { "lowmid", -3.0f },
+                   { "lowmidfreq", 650.0f }, { "res1", -6.0f }, { "res1freq", 390.0f }, { "res2", -5.0f }, { "res2freq", 439.0f },
+                   { "presence", 4.0f }, { "air", 1.5f }, { "output", -1.5f } } },
         // Full and warm but very clear: body near the fundamental of a higher voice
         // (210 Hz), a higher low cut, more presence and air, the room cuts shallower
         // (they lie near her second harmonic).
