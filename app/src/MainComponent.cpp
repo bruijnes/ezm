@@ -7,6 +7,7 @@
 #include "AwaySettings.h"
 #include "OverlaySettings.h"
 #include "TickerSettings.h"
+#include "WebcamCapture.h"
 
 #include <EzmTheme.h>
 
@@ -54,6 +55,12 @@ CameraPreviewState previewState(const CameraOutput& camera)
                       + dot + "away";
     } else if (camera.showingBrowserVideo())
         state.label = "Browser video" + dot + juce::String(juce::roundToInt(camera.browserFps())) + " fps";
+    else if (camera.showingWebcam()) {
+        const auto webcam = camera.webcamCapture().status();
+        state.label = "Webcam" + dot + webcam.name + dot + juce::String(webcam.format.width) + "x" + juce::String(webcam.format.height) + " "
+                      + juce::String(juce::roundToInt(webcam.fps)) + " fps";
+    } else if (camera.source() == VirtualCamera::Source::Webcam)
+        state.label = "Idle frame" + dot + camera.webcamStatus();
     else if (camera.source() == VirtualCamera::Source::Browser)
         state.label = (image ? imageLabel : juce::String("Idle frame")) + dot + "no browser video";
     else
@@ -920,7 +927,7 @@ MainComponent::MainComponent() : preview_([this] { return previewState(camera_);
     audioButton_.onClick = [this] { showAudioMenu(); };
     surfaceButton_.onClick = [this] { showSurfaceMenu(); };
     cameraButton_.onClick = [this] { showCameraMenu(); };
-    cameraButton_.setTooltip("EZM Camera: a webcam for Discord, OBS and browsers that shows an image");
+    cameraButton_.setTooltip("EZM Camera: a webcam for Discord, OBS and browsers that shows an image, browser video or a webcam");
     addAndMakeVisible(cameraButton_);
     fadersButton_.onClick = [this] { showLayoutEditor(); };
     routingButton_.onClick = [this] { showRoutingMatrix(); };
@@ -1358,6 +1365,42 @@ void MainComponent::showCameraMenu()
     menu.addItem("Source: Image", true, camera_.source() == Source::Image, [this] { camera_.setSource(Source::Image); });
     menu.addItem("Source: Browser video", true, camera_.source() == Source::Browser,
                  [this] { camera_.setSource(Source::Browser); });
+    {
+        // The devices as Windows lists them (EZM Camera itself left out); the chosen one
+        // ticked, also when it moved to another USB port.
+        const auto devices = camera_.webcamDevices();
+        const auto& chosen = camera_.webcamDevice();
+        const int current = camera_.source() == Source::Webcam ? webcam::find(devices, chosen.link, chosen.name) : -1;
+        juce::PopupMenu webcams;
+        for (int i = 0; i < static_cast<int>(devices.size()); ++i) {
+            const auto& device = devices[static_cast<std::size_t>(i)];
+            // Two of the same model: numbered.
+            const auto same = std::count_if(devices.begin(), devices.begin() + i,
+                                            [&](const webcam::Device& d) { return d.name == device.name; });
+            const auto label = device.name + (same > 0 ? " (" + juce::String(static_cast<int>(same) + 1) + ")" : juce::String());
+            webcams.addItem(label, true, i == current, [this, device] { camera_.setWebcam(device); });
+        }
+        if (devices.empty()) webcams.addItem("(no webcam found)", false, false, [] {});
+        if (camera_.source() == Source::Webcam && current < 0 && chosen.name.isNotEmpty())
+            webcams.addItem(chosen.name + " (not connected)", false, true, [] {});
+        menu.addSubMenu("Source: Webcam", webcams, true, nullptr, camera_.source() == Source::Webcam);
+    }
+    if (camera_.source() == Source::Webcam) {
+        menu.addItem("Webcam: " + (camera_.enabled() ? camera_.webcamStatus() : juce::String("enable EZM Camera first")), false, false,
+                     [] {});
+        // Auto, and the formats of the device as last opened.
+        juce::PopupMenu formats;
+        const auto& wanted = camera_.webcamFormat();
+        formats.addItem("Auto (1280x720 at 30 fps, or the nearest)", true, wanted.isEmpty(), [this] { camera_.setWebcamFormat({}); });
+        bool listed = wanted.isEmpty();
+        for (const auto& format : webcam::menuFormats(camera_.webcamCapture().status().formats)) {
+            const auto name = webcam::describe(format);
+            listed = listed || name == wanted;
+            formats.addItem(name, true, name == wanted, [this, name] { camera_.setWebcamFormat(name); });
+        }
+        if (!listed) formats.addItem(wanted, true, true, [] {});
+        menu.addSubMenu("Webcam format", formats);
+    }
     if (camera_.source() == Source::Browser) {
         menu.addItem("Browser: " + (camera_.enabled() ? camera_.browserStatus() : juce::String("enable EZM Camera first")), false,
                      false, [] {});

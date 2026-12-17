@@ -45,6 +45,8 @@ target_sources(EZM PRIVATE
     src/AnimatedImage.cpp
     src/GifCompose.cpp
     src/BrowserVideo.cpp
+    src/Webcam.cpp
+    src/WebcamCapture.cpp
     src/RealtimeProcess.cpp
     src/LevelMeter.cpp
     src/CameraPreview.cpp
@@ -106,8 +108,10 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/TickerTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/AwayTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/OverlayTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/WebcamTests.cpp
     src/Away.cpp
     src/Overlay.cpp
+    src/Webcam.cpp
     src/Ticker.cpp
     src/AnimatedImage.cpp
     src/GifCompose.cpp
@@ -118,7 +122,7 @@ target_sources(ezm_app_tests PRIVATE
     src/Updater.cpp
     src/InstallInfo.cpp
     src/Legacy.cpp)
-target_include_directories(ezm_app_tests PRIVATE src ${PROJECT_SOURCE_DIR}/plugins/common)
+target_include_directories(ezm_app_tests PRIVATE src ${PROJECT_SOURCE_DIR}/plugins/common ${PROJECT_SOURCE_DIR}/camera/include)
 target_compile_definitions(ezm_app_tests PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

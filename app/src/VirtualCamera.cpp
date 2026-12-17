@@ -3,6 +3,7 @@
 #include "VirtualCamera.h"
 
 #include "BrowserVideo.h"
+#include "WebcamCapture.h"
 
 #include <EzmCamera.h>
 #include <ezm/CameraFrame.h>
@@ -36,7 +37,7 @@ constexpr const char* kEnabledKey = "cameraEnabled";
 constexpr const char* kImageKey = "cameraImage";
 constexpr const char* kFitKey = "cameraFit"; // "fill" or "fit"
 constexpr const char* kMirrorKey = "cameraMirror";
-constexpr const char* kSourceKey = "cameraSource"; // "image" or "browser"
+constexpr const char* kSourceKey = "cameraSource"; // "image", "browser" or "webcam"
 constexpr const char* kPairingCodeKey = "browserVideoCode";
 constexpr const char* kBrowserPortKey = "browserVideoPort";
 constexpr const char* kTickerKey = "cameraTicker";
@@ -57,9 +58,25 @@ constexpr const char* kOverlaySmoothnessKey = "cameraOverlaySmoothness";
 constexpr const char* kOverlaySpillKey = "cameraOverlaySpill";
 constexpr const char* kOverlayOpacityKey = "cameraOverlayOpacity";
 constexpr const char* kOverlayKeyedKey = "cameraOverlayKeyed"; // false: the image's own transparency only
+constexpr const char* kWebcamLinkKey = "cameraWebcamLink";     // the device's symbolic link
+constexpr const char* kWebcamNameKey = "cameraWebcamName";     // its name (found by it on another USB port)
+constexpr const char* kWebcamFormatKey = "cameraWebcamFormat"; // webcam::describe (empty: Auto)
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
-// A bit over a second: a hidden, muted tab may get its timers only once a second.
-constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
+// A bit over a second: a hidden, muted tab may get its timers only once a second. The
+// webcam: the idle frame.
+constexpr juce::uint32 kVideoFrameTimeoutMs = 1500;
+
+VirtualCamera::Source sourceFromName(const juce::String& name)
+{
+    using VirtualCamera::Source;
+    return name == "browser" ? Source::Browser : name == "webcam" ? Source::Webcam : Source::Image;
+}
+
+const char* sourceName(VirtualCamera::Source source)
+{
+    using VirtualCamera::Source;
+    return source == Source::Browser ? "browser" : source == Source::Webcam ? "webcam" : "image";
+}
 
 // The away detector's clock.
 std::int64_t steadyMs()
@@ -115,10 +132,7 @@ juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height
     if (!transparent) g.fillAll(juce::Colours::black);
     if (!image.isValid()) return frame;
 
-    const juce::RectanglePlacement placement(fit == Fit::Fill
-                                                 ? juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination
-                                                 : juce::RectanglePlacement::centred);
-    const auto target = placement.appliedTo(image.getBounds().toFloat(), frame.getBounds().toFloat());
+    const auto target = placement(image.getWidth(), image.getHeight(), fit, width, height);
     // Halve a large image first (each step averages 2 x 2 pixels), so that the final
     // resampling never shrinks more than 2:1 and does not alias.
     juce::Image source = image;
@@ -448,9 +462,16 @@ struct CameraOutput::Section
     std::unique_ptr<ezm::camera::FrameWriter> writer;
 };
 
-CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings), browser_(std::make_unique<BrowserVideoServer>())
+CameraOutput::CameraOutput(juce::PropertiesFile& settings)
+    : settings_(settings), browser_(std::make_unique<BrowserVideoServer>()), webcam_(std::make_unique<WebcamCapture>())
 {
-    sourceKind_ = settings_.getValue(kSourceKey, "image") == "browser" ? VirtualCamera::Source::Browser : VirtualCamera::Source::Image;
+    sourceKind_ = sourceFromName(settings_.getValue(kSourceKey, "image"));
+    webcamDevice_ = { settings_.getValue(kWebcamNameKey), settings_.getValue(kWebcamLinkKey) };
+    webcamFormat_ = settings_.getValue(kWebcamFormatKey);
+    if (sourceKind_ == VirtualCamera::Source::Webcam) { // listed in the background, for the menu
+        webcamDevicesListed_ = true;
+        webcamDevices();
+    }
     pairingCode_ = settings_.getValue(kPairingCodeKey);
     if (ezm::browservideo::normalizeCode(pairingCode_.toStdString()).size() != ezm::browservideo::kCodeLength) {
         pairingCode_ = freshPairingCode();
@@ -525,6 +546,7 @@ CameraOutput::~CameraOutput()
     animLoader_.removeAllJobs(true, 5000);
     overlayKeying_.removeAllJobs(true, 5000);
     browser_->stop();
+    webcam_->stop();
     // EZM is going: show the idle frame now rather than after the heartbeat times out.
     if (section_ && section_->writer) section_->writer->clear(VirtualCamera::wallClock());
     closeSection();
@@ -792,7 +814,7 @@ void CameraOutput::updateAway(bool poll)
 
 bool CameraOutput::shows(const Picture& picture) const noexcept
 {
-    return &picture == &away_ ? showingAway_ : !showingAway_ && !showingBrowser_;
+    return &picture == &away_ ? showingAway_ : !showingAway_ && !showingVideo_ && sourceKind_ != VirtualCamera::Source::Webcam;
 }
 
 void CameraOutput::setFit(VirtualCamera::Fit fit)
@@ -817,11 +839,80 @@ void CameraOutput::setSource(VirtualCamera::Source source)
 {
     if (source == sourceKind_) return;
     sourceKind_ = source;
-    settings_.setValue(kSourceKey, source == VirtualCamera::Source::Browser ? "browser" : "image");
+    settings_.setValue(kSourceKey, sourceName(source));
     settings_.saveIfNeeded();
-    awayDetector_.setImageSource(source == VirtualCamera::Source::Image, steadyMs()); // never over browser video
+    awayDetector_.setImageSource(source == VirtualCamera::Source::Image, steadyMs()); // never over video
     updateAway(false);
-    timerCallback(); // switch to (or away from) the browser frame now
+    if (showingVideo_) { // the other source's frame goes now
+        showingVideo_ = false;
+        videoFrame_ = {};
+    }
+    shownChanged(); // (the image, or the idle frame for the webcam)
+    timerCallback(); // switch to the new source's frames now (and start or release the webcam)
+}
+
+void CameraOutput::setWebcam(const webcam::Device& device)
+{
+    webcamDevice_ = device;
+    settings_.setValue(kWebcamNameKey, device.name);
+    settings_.setValue(kWebcamLinkKey, device.link);
+    settings_.saveIfNeeded();
+    if (sourceKind_ == VirtualCamera::Source::Webcam) updateWebcam(); // another device: opened afresh
+    else setSource(VirtualCamera::Source::Webcam);
+}
+
+void CameraOutput::setWebcamFormat(const juce::String& format)
+{
+    if (format == webcamFormat_) return;
+    webcamFormat_ = format;
+    settings_.setValue(kWebcamFormatKey, format);
+    settings_.saveIfNeeded();
+    updateWebcam();
+}
+
+std::vector<webcam::Device> CameraOutput::webcamDevices()
+{
+    if (!webcamDevicesListed_) {
+        webcamDevices_ = WebcamCapture::devices();
+        webcamDevicesListed_ = true;
+    } else if (!webcamListing_) {
+        webcamListing_ = true;
+        juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this)] {
+            auto devices = std::make_shared<std::vector<webcam::Device>>(WebcamCapture::devices());
+            juce::MessageManager::callAsync([weak, devices] {
+                if (auto* self = weak.get()) {
+                    self->webcamDevices_ = std::move(*devices);
+                    self->webcamListing_ = false;
+                }
+            });
+        });
+    }
+    return webcamDevices_;
+}
+
+juce::String CameraOutput::webcamStatus() const
+{
+    if (webcamDevice_.name.isEmpty() && webcamDevice_.link.isEmpty()) return "no webcam chosen";
+    return webcam_->describe();
+}
+
+void CameraOutput::updateWebcam()
+{
+    // Captured only while it can show: the device is released otherwise.
+    const bool wanted = enabled_ && sourceKind_ == VirtualCamera::Source::Webcam
+                        && (webcamDevice_.link.isNotEmpty() || webcamDevice_.name.isNotEmpty());
+    if (!wanted) {
+        if (webcamStarted_.isNotEmpty()) {
+            webcam_->stop();
+            webcamStarted_.clear();
+        }
+        return;
+    }
+    const auto key = webcamDevice_.link + "\n" + webcamDevice_.name + "\n" + webcamFormat_;
+    if (key == webcamStarted_) return;
+    webcam_->setRender(fit_, mirror_);
+    webcam_->start(webcamDevice_, webcamFormat_);
+    webcamStarted_ = key;
 }
 
 juce::String CameraOutput::browserStatus() const { return browser_->describe(); }
@@ -1033,11 +1124,13 @@ void CameraOutput::updateBrowserServer()
     if (enabled_) browser_->start(browserPort_);
     else browser_->stop();
     browser_->setCameraState(browser, enabled_);
-    // Browser frames come at up to 30 per second: poll for them often enough. A GIF's
+    updateWebcam();
+    // Browser and webcam frames come at up to 30 per second: poll for them often enough. A GIF's
     // frames change at their own times: look often enough to show each within a tick.
     // The ticker moves every frame.
     const bool animating = (showingAway_ ? !away_.frames.empty() : !image_.frames.empty()) || (overlayOn_ && !overlay_.frames.empty());
-    const int interval = enabled_ && (browser || animating || tickerOn_) ? 15 : 250;
+    const bool video = browser || sourceKind_ == VirtualCamera::Source::Webcam;
+    const int interval = enabled_ && (video || animating || tickerOn_) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
 
@@ -1054,13 +1147,16 @@ juce::String CameraOutput::describe() const
     if (!enabled_) return "Off";
     if (lastError_.isNotEmpty()) return "Error: " + lastError_;
     if (showingAway_) return "On (away)";
-    if (sourceKind_ == VirtualCamera::Source::Browser && showingBrowser_) return "On (browser video)";
+    if (showingBrowserVideo()) return "On (browser video)";
+    if (showingWebcam()) return "On (webcam)";
+    if (sourceKind_ == VirtualCamera::Source::Webcam) return "On (webcam: " + webcamStatus() + ")";
     return image_.source.isValid() ? "On" : "On (no image)";
 }
 
 void CameraOutput::rebuildFrame()
 {
-    browser_->setRender(fit_, mirror_); // from the next browser frame on
+    browser_->setRender(fit_, mirror_); // from the next browser or webcam frame on
+    webcam_->setRender(fit_, mirror_);
     renderPicture(image_);
     renderPicture(away_);
     renderPicture(overlay_);
@@ -1203,8 +1299,9 @@ void CameraOutput::timerCallback()
         updateAway(true);
     }
     if (!enabled_) {
-        if (showingBrowser_) {
-            showingBrowser_ = false;
+        if (showingVideo_) {
+            showingVideo_ = false;
+            videoFrame_ = {};
             shownChanged();
         }
         hideTicker();
@@ -1216,8 +1313,8 @@ void CameraOutput::timerCallback()
         return;
     }
     // Before the shared memory exists too (no app has opened the camera yet), so that
-    // EZM's preview shows the browser video.
-    pollBrowser();
+    // EZM's preview shows the browser video or the webcam.
+    pollVideo();
     advanceAnimation(showingAway_ ? away_ : image_);
     if (overlayOn_) advanceAnimation(overlay_);
     updateTicker();
@@ -1230,22 +1327,27 @@ void CameraOutput::timerCallback()
     }
 }
 
-void CameraOutput::pollBrowser()
+void CameraOutput::pollVideo()
 {
-    if (sourceKind_ == VirtualCamera::Source::Browser) {
-        juce::Image frame;
-        const bool taken = browser_->takeFrame(frame, browserSerial_);
-        const bool fresh = browser_->msSinceLastFrame() <= kBrowserFrameTimeoutMs;
-        if (taken && fresh) {
-            browserFrame_ = frame;
-            showingBrowser_ = true;
-            shownChanged();
-        } else if (showingBrowser_ && !fresh) {
-            showingBrowser_ = false; // nothing new for a second: back to the image
-            shownChanged();
-        }
-    } else if (showingBrowser_) {
-        showingBrowser_ = false;
+    using VirtualCamera::Source;
+    juce::Image frame;
+    bool taken = false, fresh = false;
+    if (sourceKind_ == Source::Browser) {
+        taken = browser_->takeFrame(frame, browserSerial_);
+        fresh = browser_->msSinceLastFrame() <= kVideoFrameTimeoutMs;
+    } else if (sourceKind_ == Source::Webcam) {
+        taken = webcam_->takeFrame(frame, webcamSerial_);
+        fresh = webcam_->msSinceLastFrame() <= kVideoFrameTimeoutMs;
+    }
+    if (taken && fresh) {
+        videoFrame_ = frame;
+        showingVideo_ = true;
+        shownChanged();
+    } else if (showingVideo_ && !fresh) {
+        // Nothing new for a while: back to the image (browser video) or the idle frame (the
+        // webcam: unplugged, or taken by another app).
+        showingVideo_ = false;
+        videoFrame_ = {};
         shownChanged();
     }
 }

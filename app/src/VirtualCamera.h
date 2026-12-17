@@ -17,12 +17,13 @@
 #include "Away.h"
 #include "Overlay.h"
 #include "Ticker.h"
+#include "Webcam.h"
 
 // "EZM Camera": a Windows 11 virtual camera (MFCreateVirtualCamera) that apps (Discord,
 // OBS, browsers) can pick like a webcam. Its media source, EZMCamera.dll (camera/), runs
 // in the Windows Camera Frame Server and shows what EZM shares with it: a still image the
-// person chose, or a video playing in their browser (BrowserVideo.h), scaled to 1280x720
-// (ezm/CameraFrame.h).
+// person chose, a video playing in their browser (BrowserVideo.h), or a real webcam
+// (Webcam.h), scaled to 1280x720 (ezm/CameraFrame.h).
 //
 // Admin is needed once: the DLL's COM class must be registered machine-wide, so EZM runs
 // itself elevated with kRegisterFlag (as it does for the audio driver). That copies the
@@ -51,6 +52,7 @@ enum class Source
 {
     Image,   // the chosen image
     Browser, // a <video> the browser extension sends (the image while none arrives)
+    Webcam,  // a video capture device (Webcam.h; the idle frame while none arrives)
 };
 
 enum class Fit
@@ -69,6 +71,16 @@ enum class Installation
 };
 Installation installation();
 
+// Where a sourceWidth x sourceHeight image lands in a frame of width x height: centred,
+// covering the frame (Fill: may reach past its edges) or inside it (Fit).
+inline juce::Rectangle<float> placement(int sourceWidth, int sourceHeight, Fit fit, int width, int height)
+{
+    const juce::RectanglePlacement placement(fit == Fit::Fill ? juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination
+                                                              : juce::RectanglePlacement::centred);
+    return placement.appliedTo(juce::Rectangle<float>(static_cast<float>(sourceWidth), static_cast<float>(sourceHeight)),
+                               juce::Rectangle<float>(static_cast<float>(width), static_cast<float>(height)));
+}
+
 // Scales `image` into a frame of width x height (black where the image does not reach;
 // with `transparent`, as the overlay is rendered: transparent there).
 // mirror: flip left-right (a self-view that reads as mirrored, or text on the image).
@@ -77,6 +89,7 @@ juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height
 } // namespace VirtualCamera
 
 class BrowserVideoServer;
+class WebcamCapture;
 
 // The camera as EZM's settings describe it: enabled, the source, the image and how it
 // fits. Writes the frame into the shared memory when it changes and a heartbeat every
@@ -87,7 +100,9 @@ class BrowserVideoServer;
 // 127.0.0.1 only), so that the extension can connect and tell what EZM shows. The away
 // image is a second such image, swapped in while the session sees no input (Away.h); the
 // timer asks for the idle time once a second (every 100 ms while away). The overlay is a
-// third such image, keyed and drawn over whichever shows, before the ticker's band.
+// third such image, keyed and drawn over whichever shows, before the ticker's band. With the
+// webcam source the chosen device is captured (WebcamCapture.h) while the camera is enabled,
+// and released otherwise; its frames show as browser video's do.
 class CameraOutput final : private juce::Timer
 {
 public:
@@ -162,9 +177,10 @@ public:
     void noteActivity();
 
     // The overlay (Overlay.h): a graphic drawn over what the camera shows (the image, the
-    // away image, browser video) with its key colour keyed out, under the ticker; scaled
-    // to the frame by its own fit and mirrored with the image. An animated GIF plays as the
-    // image does. Each overlay frame is keyed once, when it or the key settings change.
+    // away image, browser video, the webcam) with its key colour keyed out, under the
+    // ticker; scaled to the frame by its own fit and mirrored with the image. An animated
+    // GIF plays as the image does. Each overlay frame is keyed once, when it or the key
+    // settings change.
     bool overlayOn() const noexcept { return overlayOn_; }
     void setOverlayOn(bool on);
     const juce::File& overlayImage() const noexcept { return overlay_.file; }
@@ -195,18 +211,35 @@ public:
     void newPairingCode();
     int browserPort() const noexcept { return browserPort_; }
 
+    // The webcam (Webcam.h): the chosen device (saved by link and name, found again on
+    // another USB port) and format (webcam::describe; empty: Auto). setWebcam also makes it
+    // the source.
+    const webcam::Device& webcamDevice() const noexcept { return webcamDevice_; }
+    void setWebcam(const webcam::Device& device);
+    const juce::String& webcamFormat() const noexcept { return webcamFormat_; }
+    void setWebcamFormat(const juce::String& format);
+    // The capture's state ("1280x720 30 fps MJPG, 30 fps", "Webcam disconnected", ...),
+    // with the device's formats once it was opened.
+    juce::String webcamStatus() const;
+    // The devices to choose from, as last listed: listing them takes a moment, so it is done
+    // in the background (now again, for the next call); only the first call waits for it.
+    std::vector<webcam::Device> webcamDevices();
+    WebcamCapture& webcamCapture() noexcept { return *webcam_; }
+    const WebcamCapture& webcamCapture() const noexcept { return *webcam_; }
+
     // One line for the menu: "On", "Off", "Not installed", ...
     juce::String describe() const;
 
     // What the camera shows now, for EZM's preview (message thread): the 1280x720 frame
-    // (null: the idle frame), a serial that changes with it, whether it is a browser
-    // frame, and the browser frames received in the last second.
+    // (null: the idle frame), a serial that changes with it, whether it is a browser or
+    // webcam frame, and the browser frames received in the last second.
     const juce::Image& shownFrame() const noexcept { return composedShowing_ ? composed_ : baseFrame(); }
     juce::uint64 shownSerial() const noexcept { return shownSerial_; }
     // An image is loaded (else the idle frame shows, without browser video).
     bool hasImageFrame() const noexcept { return image_.frame.isValid(); }
 
-    bool showingBrowserVideo() const noexcept { return showingBrowser_; }
+    bool showingBrowserVideo() const noexcept { return showingVideo_ && sourceKind_ == VirtualCamera::Source::Browser; }
+    bool showingWebcam() const noexcept { return showingVideo_ && sourceKind_ == VirtualCamera::Source::Webcam; }
     // The animated GIF's frame count (0: a still image, or its frames are still loading).
     std::size_t animationFrames() const noexcept { return image_.frames.size(); }
     double browserFps() const;
@@ -232,7 +265,8 @@ private:
     bool openSection();
     void closeSection();
     void updateBrowserServer();
-    void pollBrowser();
+    void updateWebcam();
+    void pollVideo();
     void shownChanged();
     static juce::Image loadImage(const juce::File& file);
     void renderPicture(Picture& picture);
@@ -246,7 +280,10 @@ private:
     void updateAway(bool poll);
     const juce::Image& baseFrame() const noexcept
     {
-        return showingAway_ ? away_.frame : showingBrowser_ ? browserFrame_ : image_.frame;
+        return showingAway_                                       ? away_.frame
+               : showingVideo_                                    ? videoFrame_
+               : sourceKind_ == VirtualCamera::Source::Webcam     ? noFrame_ // the idle frame, never the image
+                                                                  : image_.frame;
     }
     void configureTicker();
     void updateTicker();
@@ -269,7 +306,7 @@ private:
     // Away: the image, the state, and when the session's idle time was last asked.
     Picture away_;
     away::Detector awayDetector_;
-    bool showingAway_ = false; // away_.frame rather than the image or browser video
+    bool showingAway_ = false; // away_.frame rather than the image or video
     juce::uint32 awayLastPoll_ = 0;
 
     // Overlay: the picture (its frames rendered with a transparent background), the key and
@@ -294,9 +331,19 @@ private:
     juce::String pairingCode_;
     int browserPort_ = 0;
     std::unique_ptr<BrowserVideoServer> browser_;
-    juce::Image browserFrame_;      // the latest browser frame, as the camera shows it
     juce::uint64 browserSerial_ = 0;
-    bool showingBrowser_ = false;   // browserFrame_ rather than frame_
+    juce::Image videoFrame_;        // the latest browser or webcam frame, as the camera shows it
+    bool showingVideo_ = false;     // videoFrame_ rather than the image
+    const juce::Image noFrame_;
+
+    // Webcam: the chosen device and format, the capture, and what it was started with.
+    webcam::Device webcamDevice_;
+    juce::String webcamFormat_;
+    std::unique_ptr<WebcamCapture> webcam_;
+    juce::String webcamStarted_; // (empty: not started)
+    juce::uint64 webcamSerial_ = 0;
+    std::vector<webcam::Device> webcamDevices_;
+    bool webcamDevicesListed_ = false, webcamListing_ = false;
 
     // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
     // and those still on the track); and the frame with the overlay and the band drawn over it.
