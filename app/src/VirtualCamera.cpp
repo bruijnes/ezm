@@ -56,6 +56,7 @@ constexpr const char* kOverlaySimilarityKey = "cameraOverlaySimilarity"; // 0..1
 constexpr const char* kOverlaySmoothnessKey = "cameraOverlaySmoothness";
 constexpr const char* kOverlaySpillKey = "cameraOverlaySpill";
 constexpr const char* kOverlayOpacityKey = "cameraOverlayOpacity";
+constexpr const char* kOverlayKeyedKey = "cameraOverlayKeyed"; // false: the image's own transparency only
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second.
 constexpr juce::uint32 kBrowserFrameTimeoutMs = 1500;
@@ -493,6 +494,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings) : settings_(settings)
         const auto value = [this](const char* name, float fallback) {
             return juce::jlimit(0.0f, 1.0f, static_cast<float>(settings_.getDoubleValue(name, fallback)));
         };
+        key.keyed = settings_.getBoolValue(kOverlayKeyedKey, true);
         key.colour = overlay::colourFromString(settings_.getValue(kOverlayColourKey, overlay::colourToString(key.colour)));
         key.similarity = value(kOverlaySimilarityKey, key.similarity);
         key.smoothness = value(kOverlaySmoothnessKey, key.smoothness);
@@ -711,6 +713,7 @@ void CameraOutput::setOverlayKey(const overlay::KeySettings& key, bool save)
     overlayKey_ = key;
     overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
     rekeyOverlay();
+    settings_.setValue(kOverlayKeyedKey, key.keyed);
     settings_.setValue(kOverlayColourKey, overlay::colourToString(key.colour));
     settings_.setValue(kOverlaySimilarityKey, key.similarity);
     settings_.setValue(kOverlaySmoothnessKey, key.smoothness);

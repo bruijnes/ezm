@@ -23,6 +23,7 @@ enum PresetId
     kBlueId,
     kMagentaId,
     kCustomId,
+    kNoneId, // no keying: the image's own transparency (a PNG with alpha)
 };
 
 void setUpLabel(juce::Label& label, const juce::String& text, bool muted = true)
@@ -209,11 +210,14 @@ OverlaySettings::OverlaySettings(CameraOutput& camera) : camera_(camera), previe
     preset_.addItem("Blue", kBlueId);
     preset_.addItem("Magenta", kMagentaId);
     preset_.addItem("Custom", kCustomId);
+    preset_.addSeparator();
+    preset_.addItem("None (the PNG's own transparency)", kNoneId);
     preset_.onChange = [this] {
         switch (preset_.getSelectedId()) {
         case kGreenId: setColour(overlay::kGreen); break;
         case kBlueId: setColour(overlay::kBlue); break;
         case kMagentaId: setColour(overlay::kMagenta); break;
+        case kNoneId: setKeyed(false); break;
         default: chooseColour(); break;
         }
     };
@@ -279,7 +283,10 @@ void OverlaySettings::showFile()
 void OverlaySettings::showKey()
 {
     const auto& key = camera_.overlayKey();
-    preset_.setSelectedId(presetFor(key.colour), juce::dontSendNotification);
+    preset_.setSelectedId(key.keyed ? presetFor(key.colour) : kNoneId, juce::dontSendNotification);
+    // Without keying only the opacity applies.
+    for (auto* c : std::initializer_list<juce::Component*>{ &swatch_, &pick_, &similarity_, &smoothness_, &spill_ })
+        c->setEnabled(key.keyed);
     swatch_.setColour(juce::TextButton::buttonColourId, key.colour);
     swatch_.setButtonText("#" + overlay::colourToString(key.colour));
     swatch_.setColour(juce::TextButton::textColourOffId, key.colour.getPerceivedBrightness() > 0.5f ? juce::Colours::black : juce::Colours::white);
@@ -303,7 +310,17 @@ void OverlaySettings::applyKey(bool save)
 void OverlaySettings::setColour(juce::Colour colour)
 {
     auto key = camera_.overlayKey();
+    key.keyed = true;
     key.colour = colour.withAlpha(1.0f);
+    camera_.setOverlayKey(key);
+    showKey();
+    preview_->refresh();
+}
+
+void OverlaySettings::setKeyed(bool keyed)
+{
+    auto key = camera_.overlayKey();
+    key.keyed = keyed;
     camera_.setOverlayKey(key);
     showKey();
     preview_->refresh();

@@ -246,3 +246,16 @@ TEST_CASE("overlay: keying and blending at the camera's size are fast")
     std::printf("    overlay: key %.2f ms for a noisy gradient\n", photoMs);
     CHECK(photoMs < 200);
 }
+
+TEST_CASE("overlay: without keying only the image's own transparency counts")
+{
+    overlay::KeySettings settings;
+    settings.keyed = false;
+    settings.opacity = 0.5f;
+    const overlay::Keyer keyer(settings);
+    CHECK(keyer.mask(0, 255, 0) == 255); // pure green stays
+    CHECK(keyer.spillAmount(0, 255, 0) == 255);
+    const auto green = keyer.key(0xff00ff00u);
+    CHECK((green >> 24) == 128); // only the opacity
+    CHECK(keyer.key(0x00000000u) == 0u);
+}

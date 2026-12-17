@@ -29,6 +29,7 @@ private:
     void showFile();
     void showKey();
     void applyKey(bool save);
+    void setKeyed(bool keyed);
     void setColour(juce::Colour colour);
     void chooseColour();
     void picked(juce::Point<int> framePosition);

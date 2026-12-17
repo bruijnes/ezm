@@ -51,6 +51,12 @@ Keyer::Keyer(const KeySettings& s)
         if (x >= 1) return 255;
         return static_cast<std::uint8_t>(std::lround(255.0 * x * std::sqrt(x)));
     };
+    opacity_ = static_cast<int>(std::lround(255.0 * std::clamp(static_cast<double>(s.opacity), 0.0, 1.0)));
+    if (!s.keyed) { // the image's own alpha only: everything opaque, no colour change
+        mask_.fill(255);
+        spill_.fill(255);
+        return;
+    }
     for (int cb = 0; cb < 256; ++cb) {
         const double dcb = cb / 255.0 - keyCb;
         for (int cr = 0; cr < 256; ++cr) {
@@ -61,7 +67,6 @@ Keyer::Keyer(const KeySettings& s)
             spill_[at] = curve(d / spill);
         }
     }
-    opacity_ = static_cast<int>(std::lround(255.0 * std::clamp(static_cast<double>(s.opacity), 0.0, 1.0)));
 }
 
 std::uint32_t Keyer::key(std::uint32_t p) const noexcept

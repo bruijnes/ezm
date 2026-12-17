@@ -25,6 +25,7 @@ namespace overlay {
 
 struct KeySettings
 {
+    bool keyed = true;                 // false: no keying, only the image's own transparency
     juce::Colour colour{ 0xff00ff00 }; // the key colour (its alpha is ignored)
     float similarity = 0.30f;          // 0..1: distances up to this are fully transparent
     float smoothness = 0.08f;          // 0..1: the soft edge above the similarity
