@@ -15,6 +15,7 @@
 
 #include "AnimatedImage.h"
 #include "Away.h"
+#include "CameraTransition.h"
 #include "Overlay.h"
 #include "Ticker.h"
 #include "Webcam.h"
@@ -102,7 +103,10 @@ class WebcamCapture;
 // timer asks for the idle time once a second (every 100 ms while away). The overlay is a
 // third such image, keyed and drawn over whichever shows, before the ticker's band. With the
 // webcam source the chosen device is captured (WebcamCapture.h) while the camera is enabled,
-// and released otherwise; its frames show as browser video's do.
+// and released otherwise; its frames show as browser video's do. Switching the source
+// crossfades the picture under the overlay and the ticker (CameraTransition.h): the old one
+// is kept as it was at the switch and mixed into the new one at the camera's frame rate,
+// only while the fade lasts.
 class CameraOutput final : private juce::Timer
 {
 public:
@@ -200,13 +204,21 @@ public:
     // The overlay is drawn over what the camera shows.
     bool showingOverlay() const noexcept { return overlayOn_ && enabled_ && !overlayKeyed_.empty(); }
     // What shows under the overlay and the ticker (null: the idle frame).
-    const juce::Image& underlayFrame() const noexcept { return baseFrame(); }
+    const juce::Image& underlayFrame() const noexcept { return layerFrame(); }
 
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
+    // Crossfades to the new source over the transition time (a cut while the camera is off).
     void setSource(VirtualCamera::Source source);
+    // The fade time for source switches, in milliseconds (0: a cut; transition::kChoicesMs).
+    int transitionMs() const noexcept { return transitionMs_; }
+    void setTransitionMs(int ms);
+    // A switch is fading (or waiting for the new source's first frame).
+    bool fading() const noexcept { return fade_.active(); }
     // Browser video: the server's state for the menu ("connected, 30 fps", ...), the code
     // the extension must send, and the port it listens on (127.0.0.1).
     juce::String browserStatus() const;
+    bool browserConnected() const; // a paired extension is connected
+    bool browserSending() const;   // and sends video (also while another source shows)
     const juce::String& pairingCode() const noexcept { return pairingCode_; }
     void newPairingCode();
     int browserPort() const noexcept { return browserPort_; }
@@ -224,6 +236,12 @@ public:
     // The devices to choose from, as last listed: listing them takes a moment, so it is done
     // in the background (now again, for the next call); only the first call waits for it.
     std::vector<webcam::Device> webcamDevices();
+    // The devices as last listed (without listing them; empty until they were), and a fresh
+    // list asked for in the background (for the next call of either; the first
+    // webcamDevices() still waits for its own unless one arrived).
+    const std::vector<webcam::Device>& listedWebcams() const noexcept { return webcamDevices_; }
+    bool webcamsListed() const noexcept { return webcamListReceived_; }
+    void listWebcamsInBackground();
     WebcamCapture& webcamCapture() noexcept { return *webcam_; }
     const WebcamCapture& webcamCapture() const noexcept { return *webcam_; }
 
@@ -233,7 +251,7 @@ public:
     // What the camera shows now, for EZM's preview (message thread): the 1280x720 frame
     // (null: the idle frame), a serial that changes with it, whether it is a browser or
     // webcam frame, and the browser frames received in the last second.
-    const juce::Image& shownFrame() const noexcept { return composedShowing_ ? composed_ : baseFrame(); }
+    const juce::Image& shownFrame() const noexcept { return composedShowing_ ? composed_ : layerFrame(); }
     juce::uint64 shownSerial() const noexcept { return shownSerial_; }
     // An image is loaded (else the idle frame shows, without browser video).
     bool hasImageFrame() const noexcept { return image_.frame.isValid(); }
@@ -285,6 +303,17 @@ private:
                : sourceKind_ == VirtualCamera::Source::Webcam     ? noFrame_ // the idle frame, never the image
                                                                   : image_.frame;
     }
+    // The picture under the overlay and the ticker: the source's, or while a switch fades the
+    // old picture (until the mix begins) or the mix.
+    const juce::Image& layerFrame() const noexcept
+    {
+        return !fade_.active() ? baseFrame() : fade_.showsOldOnly() ? fadeFrom_ : fadeMix_;
+    }
+    const juce::Image& idleFrame();
+    bool fadeTargetReady() const noexcept;
+    void beginFade();
+    void updateFade();
+    void endFade();
     void configureTicker();
     void updateTicker();
     void hideTicker();
@@ -344,6 +373,7 @@ private:
     juce::uint64 webcamSerial_ = 0;
     std::vector<webcam::Device> webcamDevices_;
     bool webcamDevicesListed_ = false, webcamListing_ = false;
+    bool webcamListReceived_ = false; // webcamDevices_ holds a list (not just asked for)
 
     // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
     // and those still on the track); and the frame with the overlay and the band drawn over it.
@@ -366,6 +396,16 @@ private:
     juce::Image composed_, idleFrame_;
     juce::uint64 baseSerial_ = 0, composedBase_ = 0; // the base frame's serial (the overlay's changes included), and the one composed_ was made from
     juce::uint32 lastCompose_ = 0;
+
+    // Transition: the fade time, the timeline (its weight is the mix's: it moves only when the
+    // mix is made), the old picture kept at the switch and the mix (camera-sized, made for a
+    // fade and reused through it), when the mix was last made (ms counter), and until when a
+    // new video source's late first frame still fades in (0: none expected).
+    int transitionMs_ = transition::kDefaultMs;
+    transition::Fade fade_;
+    juce::Image fadeFrom_, fadeMix_;
+    juce::uint32 fadeMixAt_ = 0;
+    juce::uint32 fadeLateUntil_ = 0;
 
     struct Section;
     std::unique_ptr<Section> section_;

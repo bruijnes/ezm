@@ -4,6 +4,7 @@
 
 #include "AudioHost.h"
 #include "CameraPreview.h"
+#include "CameraSwitch.h"
 #include "ChannelActivity.h"
 #include "PluginInsert.h"
 #include "ReloadButton.h"
@@ -25,6 +26,7 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    bool keyPressed(const juce::KeyPress&) override; // Ctrl+1/2/3: EZM Camera's source
 
     AudioHost& host() noexcept { return host_; }
     PluginHost& plugins() noexcept { return host_.plugins(); }
@@ -56,6 +58,10 @@ private:
     void showSessionMenu();
     void showSurfaceMenu();
     void showCameraMenu();
+    juce::PopupMenu webcamMenu(); // the devices to capture (Source: Webcam)
+    void chooseCameraImage();
+    void switchCameraSource(VirtualCamera::Source source, bool mouse); // the switch row and the shortcuts
+    camswitch::Facts cameraFacts();
     void showBrowserExtensionHelp();
     void showTickerSettings();
     void showAwaySettings();
@@ -74,6 +80,8 @@ private:
     SurfaceLink surfaceLink_{ host_.graph() };
     CameraOutput camera_{ host_.settings() }; // "EZM Camera" (in EZM's settings, not per device)
     CameraPreview preview_; // what EZM Camera shows (Camera menu: Show preview)
+    CameraSwitch cameraSwitch_; // its sources, under it (shown with it)
+    juce::uint32 webcamsListedAt_ = 0; // when the webcams were last listed for cameraSwitch_
     static constexpr const char* kPreviewKey = "cameraPreview";
     static constexpr int kTopBarHeight = 44;
 

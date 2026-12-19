@@ -908,7 +908,8 @@ private:
     LevelMeter meter_;
 };
 
-MainComponent::MainComponent() : preview_([this] { return previewState(camera_); })
+MainComponent::MainComponent()
+    : preview_([this] { return previewState(camera_); }), cameraSwitch_([this] { return cameraFacts(); })
 {
     title_.setText("EZM", juce::dontSendNotification);
     title_.setFont(juce::FontOptions(22.0f, juce::Font::bold));
@@ -949,6 +950,12 @@ MainComponent::MainComponent() : preview_([this] { return previewState(camera_);
     preview_.onClose = [this] { setPreviewShown(false); };
     addChildComponent(preview_);
     preview_.setVisible(host_.settings().getBoolValue(kPreviewKey, true));
+    cameraSwitch_.onSource = [this](VirtualCamera::Source source) { switchCameraSource(source, true); };
+    cameraSwitch_.onOverlay = [this] { camera_.setOverlayOn(!camera_.overlayOn()); };
+    cameraSwitch_.onTicker = [this] { camera_.setTicker(!camera_.ticker()); };
+    addChildComponent(cameraSwitch_);
+    cameraSwitch_.setVisible(preview_.isVisible());
+    setWantsKeyboardFocus(true); // (the shortcuts also when no control has the focus)
 
     viewport_.setViewedComponent(&stripHolder_, false);
     viewport_.setScrollBarsShown(false, true);
@@ -1126,6 +1133,7 @@ void MainComponent::setPreviewShown(bool shown)
     host_.settings().setValue(kPreviewKey, shown);
     host_.settings().saveIfNeeded();
     preview_.setVisible(shown);
+    cameraSwitch_.setVisible(shown);
     resized();
 }
 
@@ -1156,9 +1164,12 @@ void MainComponent::resized()
         const int outputsWidth = static_cast<int>(outputs_.size()) * (kStripWidth + 10) + 8;
         if (r.getWidth() - (width + 8) - outputsWidth >= 2 * kStripWidth) {
             auto column = r.removeFromRight(width + 8).withTrimmedLeft(8);
-            preview_.setBounds(column.withHeight(CameraPreview::heightForWidth(width)).withY(column.getY() + 2));
+            column.removeFromTop(2);
+            preview_.setBounds(column.removeFromTop(CameraPreview::heightForWidth(width)));
+            cameraSwitch_.setBounds(column.withTrimmedTop(4).withHeight(CameraSwitch::kHeight));
         } else {
             preview_.setBounds({});
+            cameraSwitch_.setBounds({});
         }
     }
     for (auto it = outputs_.rbegin(); it != outputs_.rend(); ++it)
@@ -1345,6 +1356,100 @@ void MainComponent::showAudioMenu()
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&audioButton_));
 }
 
+camswitch::Facts MainComponent::cameraFacts()
+{
+    using VirtualCamera::Source;
+    camswitch::Facts f;
+    f.cameraOn = camera_.enabled();
+    f.source = camera_.source();
+    f.hasImage = camera_.hasImageFrame();
+    f.browserConnected = camera_.browserConnected();
+    f.browserVideo = camera_.browserSending();
+    const auto& chosen = camera_.webcamDevice();
+    f.webcamChosen = chosen.name.isNotEmpty() || chosen.link.isNotEmpty();
+    f.webcamName = chosen.name;
+    if (f.webcamChosen) {
+        if (f.source == Source::Webcam && f.cameraOn) { // being captured: as the capture says
+            using State = WebcamCapture::State;
+            const auto status = camera_.webcamCapture().status();
+            f.webcamMissing = status.state == State::Disconnected;
+            if (status.state == State::Busy || status.state == State::Blocked || status.state == State::Failed)
+                f.webcamProblem = status.message.isNotEmpty() ? status.message : camera_.webcamStatus();
+        } else {
+            // In Windows' list? Listed again in the background now and then while this shows.
+            if (const auto now = juce::Time::getMillisecondCounter(); webcamsListedAt_ == 0 || now - webcamsListedAt_ >= 30000) {
+                webcamsListedAt_ = now == 0 ? 1 : now;
+                camera_.listWebcamsInBackground();
+            }
+            f.webcamMissing = camera_.webcamsListed() && webcam::find(camera_.listedWebcams(), chosen.link, chosen.name) < 0;
+        }
+    }
+    f.overlayOn = camera_.overlayOn();
+    f.hasOverlay = camera_.overlayImage() != juce::File();
+    f.tickerOn = camera_.ticker();
+    return f;
+}
+
+void MainComponent::switchCameraSource(VirtualCamera::Source source, bool mouse)
+{
+    switch (camswitch::clickAction(source, cameraFacts(), mouse)) {
+    case camswitch::Action::None: break;
+    case camswitch::Action::Switch: camera_.setSource(source); break;
+    case camswitch::Action::ChooseImage: chooseCameraImage(); break;
+    case camswitch::Action::ChooseWebcam:
+        webcamMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(
+            cameraSwitch_.isShowing() ? static_cast<juce::Component*>(&cameraSwitch_) : &cameraButton_));
+        break;
+    }
+    cameraSwitch_.refresh();
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key)
+{
+    using VirtualCamera::Source;
+    const auto mods = key.getModifiers();
+    if (!mods.isCommandDown() || mods.isShiftDown() || mods.isAltDown()) return false;
+    const int code = key.getKeyCode();
+    if (code < '1' || code > '3') return false;
+    switchCameraSource(code == '1' ? Source::Image : code == '2' ? Source::Browser : Source::Webcam, false);
+    return true;
+}
+
+juce::PopupMenu MainComponent::webcamMenu()
+{
+    using VirtualCamera::Source;
+    // The devices as Windows lists them (EZM Camera itself left out); the chosen one
+    // ticked, also when it moved to another USB port.
+    const auto devices = camera_.webcamDevices();
+    const auto& chosen = camera_.webcamDevice();
+    const int current = camera_.source() == Source::Webcam ? webcam::find(devices, chosen.link, chosen.name) : -1;
+    juce::PopupMenu webcams;
+    for (int i = 0; i < static_cast<int>(devices.size()); ++i) {
+        const auto& device = devices[static_cast<std::size_t>(i)];
+        // Two of the same model: numbered.
+        const auto same = std::count_if(devices.begin(), devices.begin() + i,
+                                        [&](const webcam::Device& d) { return d.name == device.name; });
+        const auto label = device.name + (same > 0 ? " (" + juce::String(static_cast<int>(same) + 1) + ")" : juce::String());
+        webcams.addItem(label, true, i == current, [this, device] { camera_.setWebcam(device); });
+    }
+    if (devices.empty()) webcams.addItem("(no webcam found)", false, false, [] {});
+    if (camera_.source() == Source::Webcam && current < 0 && chosen.name.isNotEmpty())
+        webcams.addItem(chosen.name + " (not connected)", false, true, [] {});
+    return webcams;
+}
+
+void MainComponent::chooseCameraImage()
+{
+    cameraChooser_ = std::make_unique<juce::FileChooser>("Image for EZM Camera", camera_.image(), "*.png;*.jpg;*.jpeg;*.bmp;*.gif");
+    cameraChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                [this](const juce::FileChooser& chooser) {
+                                    const auto file = chooser.getResult();
+                                    if (file == juce::File()) return;
+                                    if (const auto error = camera_.setImage(file); error.isNotEmpty())
+                                        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "EZM Camera", error);
+                                });
+}
+
 void MainComponent::showCameraMenu()
 {
     using VirtualCamera::Fit;
@@ -1365,25 +1470,14 @@ void MainComponent::showCameraMenu()
     menu.addItem("Source: Image", true, camera_.source() == Source::Image, [this] { camera_.setSource(Source::Image); });
     menu.addItem("Source: Browser video", true, camera_.source() == Source::Browser,
                  [this] { camera_.setSource(Source::Browser); });
+    menu.addSubMenu("Source: Webcam", webcamMenu(), true, nullptr, camera_.source() == Source::Webcam);
     {
-        // The devices as Windows lists them (EZM Camera itself left out); the chosen one
-        // ticked, also when it moved to another USB port.
-        const auto devices = camera_.webcamDevices();
-        const auto& chosen = camera_.webcamDevice();
-        const int current = camera_.source() == Source::Webcam ? webcam::find(devices, chosen.link, chosen.name) : -1;
-        juce::PopupMenu webcams;
-        for (int i = 0; i < static_cast<int>(devices.size()); ++i) {
-            const auto& device = devices[static_cast<std::size_t>(i)];
-            // Two of the same model: numbered.
-            const auto same = std::count_if(devices.begin(), devices.begin() + i,
-                                            [&](const webcam::Device& d) { return d.name == device.name; });
-            const auto label = device.name + (same > 0 ? " (" + juce::String(static_cast<int>(same) + 1) + ")" : juce::String());
-            webcams.addItem(label, true, i == current, [this, device] { camera_.setWebcam(device); });
-        }
-        if (devices.empty()) webcams.addItem("(no webcam found)", false, false, [] {});
-        if (camera_.source() == Source::Webcam && current < 0 && chosen.name.isNotEmpty())
-            webcams.addItem(chosen.name + " (not connected)", false, true, [] {});
-        menu.addSubMenu("Source: Webcam", webcams, true, nullptr, camera_.source() == Source::Webcam);
+        // The fade between sources (the buttons under the preview, these items, Ctrl+1/2/3).
+        juce::PopupMenu transitions;
+        for (const int ms : transition::kChoicesMs)
+            transitions.addItem(ms == 0 ? juce::String("Cut") : juce::String(ms / 1000.0) + " s", true, camera_.transitionMs() == ms,
+                                [this, ms] { camera_.setTransitionMs(ms); });
+        menu.addSubMenu("Transition", transitions);
     }
     if (camera_.source() == Source::Webcam) {
         menu.addItem("Webcam: " + (camera_.enabled() ? camera_.webcamStatus() : juce::String("enable EZM Camera first")), false, false,
@@ -1411,15 +1505,7 @@ void MainComponent::showCameraMenu()
     menu.addSeparator();
     const auto& image = camera_.image();
     menu.addItem(image == juce::File() ? juce::String("(no image)") : "Image: " + image.getFileName(), false, false, [] {});
-    menu.addItem("Choose image...", [this, report] {
-        cameraChooser_ = std::make_unique<juce::FileChooser>("Image for EZM Camera", camera_.image(),
-                                                             "*.png;*.jpg;*.jpeg;*.bmp;*.gif");
-        cameraChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                    [this, report](const juce::FileChooser& chooser) {
-                                        if (const auto file = chooser.getResult(); file != juce::File())
-                                            report(camera_.setImage(file));
-                                    });
-    });
+    menu.addItem("Choose image...", [this] { chooseCameraImage(); });
     menu.addItem("Clear image", image != juce::File(), false, [this] { camera_.setImage({}); });
     menu.addItem("Fill (crop the edges)", true, camera_.fit() == Fit::Fill, [this] { camera_.setFit(Fit::Fill); });
     menu.addItem("Fit (black bars)", true, camera_.fit() == Fit::Fit, [this] { camera_.setFit(Fit::Fit); });

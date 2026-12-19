@@ -61,10 +61,15 @@ constexpr const char* kOverlayKeyedKey = "cameraOverlayKeyed"; // false: the ima
 constexpr const char* kWebcamLinkKey = "cameraWebcamLink";     // the device's symbolic link
 constexpr const char* kWebcamNameKey = "cameraWebcamName";     // its name (found by it on another USB port)
 constexpr const char* kWebcamFormatKey = "cameraWebcamFormat"; // webcam::describe (empty: Auto)
+constexpr const char* kTransitionKey = "cameraTransition";     // a source switch's fade, in ms (0: cut)
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second. The
 // webcam: the idle frame.
 constexpr juce::uint32 kVideoFrameTimeoutMs = 1500;
+// After a switch to browser video or a webcam, a first frame that comes this late (the
+// fade went to the fallback meanwhile; a webcam can take a second or two to open) still
+// fades in.
+constexpr juce::uint32 kLateFirstFrameMs = 5000;
 
 VirtualCamera::Source sourceFromName(const juce::String& name)
 {
@@ -470,7 +475,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings)
     webcamFormat_ = settings_.getValue(kWebcamFormatKey);
     if (sourceKind_ == VirtualCamera::Source::Webcam) { // listed in the background, for the menu
         webcamDevicesListed_ = true;
-        webcamDevices();
+        listWebcamsInBackground();
     }
     pairingCode_ = settings_.getValue(kPairingCodeKey);
     if (ezm::browservideo::normalizeCode(pairingCode_.toStdString()).size() != ezm::browservideo::kCodeLength) {
@@ -486,6 +491,7 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings)
     enabled_ = settings_.getBoolValue(kEnabledKey, false);
     fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
     mirror_ = settings_.getBoolValue(kMirrorKey, false);
+    transitionMs_ = transition::sanitize(settings_.getIntValue(kTransitionKey, transition::kDefaultMs));
     tickerOn_ = settings_.getBoolValue(kTickerKey, false);
     tickerPortal_ = settings_.getValue(kTickerPortalKey, ticker::kDefaultPortal);
     tickerToken_ = ticker::unprotectToken(settings_.getValue(kTickerTokenKey));
@@ -835,9 +841,20 @@ void CameraOutput::setMirror(bool mirror)
     rebuildFrame();
 }
 
+void CameraOutput::setTransitionMs(int ms)
+{
+    transitionMs_ = transition::sanitize(ms);
+    settings_.setValue(kTransitionKey, transitionMs_);
+    settings_.saveIfNeeded();
+}
+
 void CameraOutput::setSource(VirtualCamera::Source source)
 {
     if (source == sourceKind_) return;
+    beginFade(); // from the picture as it is, before anything changes
+    fadeLateUntil_ = 0;
+    if (fade_.active() && source != VirtualCamera::Source::Image)
+        fadeLateUntil_ = juce::jmax(1u, juce::Time::getMillisecondCounter() + kLateFirstFrameMs);
     sourceKind_ = source;
     settings_.setValue(kSourceKey, sourceName(source));
     settings_.saveIfNeeded();
@@ -872,22 +889,29 @@ void CameraOutput::setWebcamFormat(const juce::String& format)
 
 std::vector<webcam::Device> CameraOutput::webcamDevices()
 {
-    if (!webcamDevicesListed_) {
+    if (!webcamDevicesListed_ && !webcamListReceived_) {
         webcamDevices_ = WebcamCapture::devices();
-        webcamDevicesListed_ = true;
-    } else if (!webcamListing_) {
-        webcamListing_ = true;
-        juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this)] {
-            auto devices = std::make_shared<std::vector<webcam::Device>>(WebcamCapture::devices());
-            juce::MessageManager::callAsync([weak, devices] {
-                if (auto* self = weak.get()) {
-                    self->webcamDevices_ = std::move(*devices);
-                    self->webcamListing_ = false;
-                }
-            });
-        });
+        webcamDevicesListed_ = webcamListReceived_ = true;
+    } else {
+        listWebcamsInBackground();
     }
     return webcamDevices_;
+}
+
+void CameraOutput::listWebcamsInBackground()
+{
+    if (webcamListing_) return;
+    webcamListing_ = true;
+    juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this)] {
+        auto devices = std::make_shared<std::vector<webcam::Device>>(WebcamCapture::devices());
+        juce::MessageManager::callAsync([weak, devices] {
+            if (auto* self = weak.get()) {
+                self->webcamDevices_ = std::move(*devices);
+                self->webcamListing_ = false;
+                self->webcamListReceived_ = true;
+            }
+        });
+    });
 }
 
 juce::String CameraOutput::webcamStatus() const
@@ -916,6 +940,10 @@ void CameraOutput::updateWebcam()
 }
 
 juce::String CameraOutput::browserStatus() const { return browser_->describe(); }
+
+bool CameraOutput::browserConnected() const { return browser_->status().connected; }
+
+bool CameraOutput::browserSending() const { return enabled_ && browser_->msSinceLastFrame() <= kVideoFrameTimeoutMs; }
 
 double CameraOutput::browserFps() const { return browser_->status().fps; }
 
@@ -1067,20 +1095,120 @@ void CameraOutput::updateComposition()
     compose(whole, withOverlay);
 }
 
+const juce::Image& CameraOutput::idleFrame()
+{
+    if (!idleFrame_.isValid()) {
+        const int w = static_cast<int>(ezm::camera::kWidth), h = static_cast<int>(ezm::camera::kHeight);
+        idleFrame_ = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+        const juce::Image::BitmapData data(idleFrame_, juce::Image::BitmapData::writeOnly);
+        ezm::camera::renderIdleFrame(data.getLinePointer(0), static_cast<std::size_t>(data.lineStride), w, h);
+    }
+    return idleFrame_;
+}
+
+namespace {
+
+bool isCameraFrame(const juce::Image& image)
+{
+    return image.isValid() && image.getFormat() == juce::Image::ARGB && image.getWidth() == static_cast<int>(ezm::camera::kWidth)
+           && image.getHeight() == static_cast<int>(ezm::camera::kHeight);
+}
+
+// A camera-sized image of our own (made once, then reused).
+void ensureCameraFrame(juce::Image& image)
+{
+    if (isCameraFrame(image)) return;
+    image = juce::Image(juce::Image::ARGB, static_cast<int>(ezm::camera::kWidth), static_cast<int>(ezm::camera::kHeight), false,
+                        juce::SoftwareImageType());
+}
+
+} // namespace
+
+bool CameraOutput::fadeTargetReady() const noexcept
+{
+    // The image (or the away image) is there at once; video once its first frame came.
+    return sourceKind_ == VirtualCamera::Source::Image || showingVideo_ || showingAway_;
+}
+
+void CameraOutput::beginFade()
+{
+    // Off (nobody sees it) or Cut: the switch shows at once.
+    if (!enabled_ || transitionMs_ <= 0) {
+        endFade();
+        return;
+    }
+    using From = transition::Fade::From;
+    const juce::Image current = layerFrame(); // (before the fade's new state changes what that is)
+    const auto from = fade_.start(steadyMs(), transitionMs_, false); // ready or not: updateFade looks
+    if (from == From::Mix) {
+        std::swap(fadeFrom_, fadeMix_); // the mix as it shows now is the old picture
+    } else if (from == From::Shown) {
+        const juce::Image& source = current.isValid() ? current : idleFrame();
+        if (!isCameraFrame(source)) { // (every source renders at the camera's size)
+            endFade();
+            return;
+        }
+        ensureCameraFrame(fadeFrom_);
+        const juce::Image::BitmapData src(source, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData dst(fadeFrom_, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < src.height; ++y)
+            std::memcpy(dst.getLinePointer(y), src.getLinePointer(y), static_cast<std::size_t>(src.width) * 4);
+    } // From::Held: fadeFrom_ is it already
+    fadeMixAt_ = 0;
+    shownChanged();
+}
+
+void CameraOutput::updateFade()
+{
+    if (!fade_.active()) return;
+    const auto now = steadyMs();
+    if (fade_.phase() == transition::Fade::Phase::Waiting && fadeTargetReady()) fade_.targetReady(now);
+    // A new mix at the camera's frame rate (the timer ticks faster).
+    const auto ms = juce::Time::getMillisecondCounter();
+    if (fadeMixAt_ != 0 && ms - fadeMixAt_ < 1000 / ezm::camera::kFrameRate - 4) return;
+    const int weight = fade_.update(now);
+    if (!fade_.active()) { // over: the new source as it is
+        endFade();
+        return;
+    }
+    if (weight == 0) return; // still the old picture alone
+    const juce::Image& base = baseFrame();
+    const juce::Image& target = base.isValid() ? base : idleFrame();
+    if (!isCameraFrame(target)) {
+        endFade();
+        return;
+    }
+    ensureCameraFrame(fadeMix_);
+    {
+        const juce::Image::BitmapData a(fadeFrom_, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData b(target, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData out(fadeMix_, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < out.height; ++y)
+            transition::blend(reinterpret_cast<const std::uint32_t*>(a.getLinePointer(y)),
+                              reinterpret_cast<const std::uint32_t*>(b.getLinePointer(y)),
+                              reinterpret_cast<std::uint32_t*>(out.getLinePointer(y)), static_cast<std::size_t>(out.width), weight);
+    }
+    fadeMixAt_ = ms == 0 ? 1 : ms;
+    shownChanged();
+}
+
+void CameraOutput::endFade()
+{
+    if (!fade_.active() && !fadeFrom_.isValid()) return;
+    const bool wasShowing = fade_.active();
+    fade_.cancel();
+    fadeFrom_ = {}; // (7 MB: only while fading)
+    fadeMix_ = {};
+    if (wasShowing) shownChanged();
+}
+
 // The base frame, then the overlay, then the ticker's band (each mirrored as the image is).
 void CameraOutput::compose(bool whole, bool withOverlay)
 {
     const int w = static_cast<int>(ezm::camera::kWidth), h = static_cast<int>(ezm::camera::kHeight);
     const int band = ticker::bandHeight(h);
-    juce::Image base = baseFrame();
-    if (!base.isValid()) { // no image: the band over the camera's idle frame
-        if (!idleFrame_.isValid()) {
-            idleFrame_ = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
-            const juce::Image::BitmapData data(idleFrame_, juce::Image::BitmapData::writeOnly);
-            ezm::camera::renderIdleFrame(data.getLinePointer(0), static_cast<std::size_t>(data.lineStride), w, h);
-        }
-        base = idleFrame_;
-    }
+    juce::Image base = layerFrame();
+    if (!base.isValid()) base = idleFrame(); // no image: the band over the camera's idle frame
     if (!composed_.isValid()) composed_ = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
     // The whole frame when the image or the overlay changed, else only the band's rows (the
     // rest is as it was).
@@ -1130,7 +1258,7 @@ void CameraOutput::updateBrowserServer()
     // The ticker moves every frame.
     const bool animating = (showingAway_ ? !away_.frames.empty() : !image_.frames.empty()) || (overlayOn_ && !overlay_.frames.empty());
     const bool video = browser || sourceKind_ == VirtualCamera::Source::Webcam;
-    const int interval = enabled_ && (video || animating || tickerOn_) ? 15 : 250;
+    const int interval = enabled_ && (video || animating || tickerOn_ || fade_.active()) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
 
@@ -1155,6 +1283,7 @@ juce::String CameraOutput::describe() const
 
 void CameraOutput::rebuildFrame()
 {
+    endFade(); // (the old picture has the old fit and mirror: the new one shows at once)
     browser_->setRender(fit_, mirror_); // from the next browser or webcam frame on
     webcam_->setRender(fit_, mirror_);
     renderPicture(image_);
@@ -1299,6 +1428,7 @@ void CameraOutput::timerCallback()
         updateAway(true);
     }
     if (!enabled_) {
+        endFade();
         if (showingVideo_) {
             showingVideo_ = false;
             videoFrame_ = {};
@@ -1317,6 +1447,7 @@ void CameraOutput::timerCallback()
     pollVideo();
     advanceAnimation(showingAway_ ? away_ : image_);
     if (overlayOn_) advanceAnimation(overlay_);
+    updateFade();
     updateTicker();
     updateComposition();
     if (!section_ && !openSection()) return;
@@ -1340,6 +1471,14 @@ void CameraOutput::pollVideo()
         fresh = webcam_->msSinceLastFrame() <= kVideoFrameTimeoutMs;
     }
     if (taken && fresh) {
+        if (!showingVideo_ && fadeLateUntil_ != 0) {
+            // The first frame after a switch, late: the fallback shown meanwhile (or the fade
+            // to it, from where it is) fades into it. (While waiting, updateFade takes it.)
+            if (fade_.phase() != transition::Fade::Phase::Waiting
+                && static_cast<juce::int32>(fadeLateUntil_ - juce::Time::getMillisecondCounter()) > 0)
+                beginFade();
+            fadeLateUntil_ = 0;
+        }
         videoFrame_ = frame;
         showingVideo_ = true;
         shownChanged();
