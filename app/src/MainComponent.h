@@ -15,7 +15,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-class StripComponent;
+class MixerStrip;
 class OutputStripComponent;
 
 class MainComponent final : public juce::Component, private juce::Timer
@@ -45,10 +45,18 @@ public:
     void rebuildSessionLater();
     bool hasMicLoopGuard(ezm::NodeId strip) const;
 
+    // FX faders (FxFaders.h). The "Control with fader" menu of a channel's insert; the
+    // FX fader strip's description (its tooltip) and removal.
+    juce::PopupMenu fxFaderMenu(std::shared_ptr<PluginInsert> insert);
+    juce::String describeFxFader(ezm::NodeId fader);
+    void deleteFxFader(ezm::NodeId fader);
+
 private:
     void timerCallback() override;
     void rebuildStrips();
     void applyLayout(); // after the person changed the arrangement
+    void newFxFader(std::shared_ptr<PluginInsert> insert, const juce::String& paramKey);
+    void fxFadersChanged(); // an FX fader or link added or removed: save, redraw the mixer
     void showAudioSettings();
     void showAudioMenu();
     void setVirtualDeviceCount(int count);
@@ -98,6 +106,7 @@ private:
     std::unique_ptr<juce::FileChooser> sessionChooser_, cameraChooser_;
     juce::Viewport viewport_;
     juce::Component stripHolder_;
-    std::vector<std::unique_ptr<StripComponent>> strips_;
+    std::vector<std::unique_ptr<MixerStrip>> strips_; // channels and FX faders, in mixer order
+    juce::Component::SafePointer<juce::Component> layoutEditor_; // the Faders dialog, while open
     std::vector<std::unique_ptr<OutputStripComponent>> outputs_; // fixed section on the right
 };

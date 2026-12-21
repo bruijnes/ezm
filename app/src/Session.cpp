@@ -77,9 +77,11 @@ void Session::fromXml(const juce::XmlElement& xml)
         s.micGuard = e->getBoolAttribute("mic", false);
         s.meterPost = e->getBoolAttribute("meterPost", false);
         s.customName = e->getStringAttribute("name");
+        s.fxFader = e->getBoolAttribute("fx", false);
         for (auto* p : e->getChildWithTagNameIterator("plugin"))
             s.pluginRefs.push_back({ p->getStringAttribute("path"), p->getStringAttribute("state"),
-                                     p->getBoolAttribute("bypass", false) });
+                                     p->getBoolAttribute("bypass", false), p->getStringAttribute("fader"),
+                                     p->getStringAttribute("param") });
         strips_.push_back(std::move(s));
     }
 
@@ -122,6 +124,12 @@ std::unique_ptr<juce::XmlElement> Session::toXml() const
         e->setAttribute("mic", s.micGuard);
         if (s.meterPost) e->setAttribute("meterPost", true);
         if (s.customName.isNotEmpty()) e->setAttribute("name", s.customName);
+        if (s.fxFader) e->setAttribute("fx", true);
+        auto link = [](juce::XmlElement& p, const juce::String& fader, const juce::String& param) {
+            if (fader.isEmpty()) return;
+            p.setAttribute("fader", fader);
+            p.setAttribute("param", param);
+        };
         for (const auto& insert : s.inserts)
             if (auto* plugin = dynamic_cast<PluginInsert*>(insert.get())) {
                 juce::MemoryBlock state;
@@ -130,12 +138,14 @@ std::unique_ptr<juce::XmlElement> Session::toXml() const
                 p->setAttribute("path", plugin->filePath());
                 p->setAttribute("state", state.toBase64Encoding());
                 p->setAttribute("bypass", insert->bypassed());
+                link(*p, plugin->faderLink().fader, plugin->faderLink().param);
             }
         for (const auto& ref : s.pluginRefs) { // kept so a missing plugin is not lost
             auto* p = e->createNewChildElement("plugin");
             p->setAttribute("path", ref.path);
             p->setAttribute("state", ref.state);
             p->setAttribute("bypass", ref.bypassed);
+            link(*p, ref.fader, ref.param);
         }
     }
     for (const auto& b : buses_) {
@@ -157,7 +167,7 @@ std::unique_ptr<juce::XmlElement> Session::toXml() const
 Session::Strip& Session::entry(const juce::String& key)
 {
     for (auto& s : strips_)
-        if (s.key == key) return s;
+        if (s.key == key && !s.fxFader) return s;
     Strip s;
     s.key = key;
     strips_.push_back(std::move(s));
@@ -260,7 +270,70 @@ ezm::NodeId Session::build(ezm::RoutingGraph& graph, const juce::StringArray& in
         s.canLinkStereo = !pair && i + 1 < inputs.size();
         if (pair) ++i;
     }
+    for (auto& s : strips_)
+        if (s.fxFader) buildFxFader(graph, s);
     return main;
+}
+
+void Session::buildFxFader(ezm::RoutingGraph& graph, Strip& s)
+{
+    s.deviceName = "FX fader";
+    s.displayName = s.customName.isNotEmpty() ? s.customName : s.deviceName;
+    s.id = graph.addControl(s.displayName.toStdString());
+    graph.state(s.id)->gainDb.store(s.gainDb);
+    graph.state(s.id)->mute.store(s.mute);
+    s.inputId = ezm::kInvalidNode;
+    s.stereo = s.canLinkStereo = s.micGuard = false;
+    s.fxApplied = false; // the new node's level goes to the linked parameters
+}
+
+Session::Strip* Session::find(const juce::String& key)
+{
+    for (auto& s : strips_)
+        if (s.key == key) return &s;
+    return nullptr;
+}
+
+juce::String Session::addFxFader(const juce::String& name, ezm::RoutingGraph& graph, float gainDb)
+{
+    int n = 1;
+    for (const auto& s : strips_)
+        if (s.fxFader) n = std::max(n, s.key.fromFirstOccurrenceOf("fx:", false, false).getIntValue() + 1);
+    auto taken = [this](const juce::String& candidate) {
+        return std::any_of(strips_.begin(), strips_.end(), [&](const Strip& s) {
+            return s.displayName == candidate || s.customName == candidate;
+        });
+    };
+    const auto base = name.trim().isEmpty() ? juce::String("FX") : name.trim();
+    auto unique = base;
+    for (int i = 2; taken(unique); ++i) unique = base + " " + juce::String(i);
+    Strip s;
+    s.key = "fx:" + juce::String(n);
+    s.fxFader = true;
+    s.customName = unique;
+    s.gainDb = gainDb;
+    s.destinations.clear();
+    strips_.push_back(std::move(s));
+    buildFxFader(graph, strips_.back());
+    return strips_.back().key;
+}
+
+void Session::removeFxFader(const juce::String& key, ezm::RoutingGraph& graph)
+{
+    auto unlink = [&key](const std::vector<std::shared_ptr<ezm::InsertProcessor>>& inserts) {
+        for (const auto& insert : inserts)
+            if (auto* plugin = dynamic_cast<PluginInsert*>(insert.get()); plugin && plugin->faderLink().fader == key)
+                plugin->faderLink() = {};
+    };
+    for (auto& s : strips_) {
+        if (s.fxFader) continue;
+        unlink(s.inserts);
+        if (const auto* st = graph.state(s.id)) unlink(st->inserts);
+        for (auto& ref : s.pluginRefs)
+            if (ref.fader == key) ref.fader = ref.param = {};
+    }
+    if (auto* s = find(key); s && s->fxFader) graph.removeNode(s->id);
+    std::erase_if(strips_, [&](const Strip& s) { return s.fxFader && s.key == key; });
 }
 
 void Session::capture(const ezm::RoutingGraph& graph, ezm::NodeId mainOutput)
@@ -299,6 +372,11 @@ void Session::capture(const ezm::RoutingGraph& graph, ezm::NodeId mainOutput)
     for (auto& s : strips_) {
         const auto* st = graph.state(s.id);
         if (st == nullptr) continue;
+        if (s.fxFader) {
+            s.gainDb = st->gainDb.load();
+            s.mute = st->mute.load();
+            continue;
+        }
         s.gainDb = st->gainDb.load();
         s.pan = st->pan.load();
         s.trimDb = st->trimDb.load();

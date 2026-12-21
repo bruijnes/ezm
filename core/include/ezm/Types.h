@@ -13,7 +13,9 @@ inline constexpr NodeId kInvalidNode = 0;
 // Strip:  a mixer channel with inserts (VST), fader, pan, mute, solo. Always stereo out.
 // Bus:    a summing point (monitor mix, stream mix, ...).
 // Output: a group of (virtual) device output channels, e.g. "Monitors L/R".
-enum class NodeKind { Input, Strip, Bus, Output };
+// Control: a fader without audio (an "FX fader"): the app maps its level and mute onto
+//         plugin parameters. No routes; the engine leaves it out of the render plan.
+enum class NodeKind { Input, Strip, Bus, Output, Control };
 
 inline constexpr int kMaxChannelsPerNode = 8;
 

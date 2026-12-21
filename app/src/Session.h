@@ -30,6 +30,11 @@ public:
         bool micGuard = false; // a microphone: loop guard on, and processed in stereo (see build)
         bool meterPost = false; // the strip's meters show the level after the fader, not the input
         juce::String customName; // the person's own name for the channel; empty: the device's name
+        // An FX fader (FxFaders.h): no channel, a Control node whose level and mute move
+        // plugin parameters. Key "fx:n"; its name is customName.
+        bool fxFader = false;
+        float fxAppliedDb = 0.0f; // FX faders: the level last applied to the linked parameters
+        bool fxAppliedMute = false, fxApplied = false;
         std::vector<std::shared_ptr<ezm::InsertProcessor>> inserts;
         juce::StringArray destinations{ "Main" }; // keys of buses and outputs it feeds
 
@@ -39,6 +44,7 @@ public:
             juce::String path;
             juce::String state; // base64 of the plugin's own state
             bool bypassed = false;
+            juce::String fader, param; // its FX fader link (PluginInsert::FaderLink)
         };
         std::vector<PluginRef> pluginRefs;
 
@@ -109,6 +115,15 @@ public:
     juce::String addBus(const juce::String& name);
     void removeBus(const juce::String& name);
 
+    // FX faders (FxFaders.h). addFxFader appends one (named `name`, or "name 2" if that is
+    // taken) and adds its Control node to the running graph at once (no rebuild, no audio
+    // gap); returns its key. removeFxFader removes it and unlinks every insert that it
+    // controlled (their parameters keep their last value). Both may move the strips in
+    // memory: Strip pointers from before are invalid afterwards.
+    juce::String addFxFader(const juce::String& name, ezm::RoutingGraph& graph, float gainDb);
+    void removeFxFader(const juce::String& key, ezm::RoutingGraph& graph);
+    Strip* find(const juce::String& key);
+
     // Strips present in the graph, in fader order.
     std::vector<Strip*> present();
     std::vector<ezm::NodeId> mixerOrder() const;
@@ -118,6 +133,7 @@ public:
 
 private:
     Strip& entry(const juce::String& key);
+    void buildFxFader(ezm::RoutingGraph& graph, Strip& s);
 
     struct Level
     {

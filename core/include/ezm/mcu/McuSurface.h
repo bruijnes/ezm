@@ -29,7 +29,7 @@ public:
     void setFaderMaxDb(float maxDb);
 
     // Which nodes the surface shows, in fader order (bank 1 = the first eight): strips,
-    // and buses or outputs (fader and mute only).
+    // and buses, outputs or FX faders (Control nodes; fader and mute only).
     // Until a layout is set, or after clearLayout(), every strip in graph order.
     void setLayout(std::vector<NodeId> strips);
     void clearLayout();
@@ -50,6 +50,7 @@ private:
     std::vector<NodeId> surfaceStrips() const;
     NodeId stripAt(int slot) const;
     NodeId faderTarget(int fader) const;
+    bool hasPanAndTrim(NodeId id) const; // not an FX fader (NodeKind::Control)
     void moveBank(int delta);
 
     struct SlotCache

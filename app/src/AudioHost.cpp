@@ -137,6 +137,8 @@ juce::StringArray AudioHost::instantiatePlugins(double sampleRate, int blockSize
             if (state.fromBase64Encoding(ref.state) && state.getSize() > 0)
                 insert->plugin().setStateInformation(state.getData(), static_cast<int>(state.getSize()));
             insert->setBypassed(ref.bypassed);
+            insert->faderLink().fader = ref.fader;
+            insert->faderLink().param = ref.param;
             strip.inserts.push_back(std::move(insert));
         }
         strip.pluginRefs = std::move(missing);

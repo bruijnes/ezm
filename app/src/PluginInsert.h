@@ -21,6 +21,16 @@ public:
     void setFilePath(juce::String path) { filePath_ = std::move(path); }
     void showEditor();
 
+    // The FX fader that moves one of this plugin's parameters (FxFaders.h). Message thread.
+    struct FaderLink
+    {
+        juce::String fader; // the FX fader's Session key ("fx:1"); empty: none
+        juce::String param; // fxfader::parameterKey of the parameter
+        float sent = -1.0f; // the parameter's value (0..1) as last set or seen; -1: not yet
+    };
+    FaderLink& faderLink() noexcept { return faderLink_; }
+    const FaderLink& faderLink() const noexcept { return faderLink_; }
+
 protected:
     void prepare(double sampleRate, int maxBlockSize, int numChannels) override;
 
@@ -31,6 +41,7 @@ private:
     int pluginChannels_ = 0;
     std::unique_ptr<juce::DocumentWindow> editorWindow_;
     juce::String filePath_;
+    FaderLink faderLink_;
 };
 
 // Sessions keep a plugin by its absolute path. When that path no longer exists (EZM was
