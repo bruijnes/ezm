@@ -26,7 +26,7 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
-    bool keyPressed(const juce::KeyPress&) override; // Ctrl+1/2: EZM Camera's source; Ctrl+Shift+1..9: its profile
+    bool keyPressed(const juce::KeyPress&) override; // Ctrl+1..9, 0: EZM Camera's source buttons, Away; Ctrl+Shift+1..9: its profile
 
     AudioHost& host() noexcept { return host_; }
     PluginHost& plugins() noexcept { return host_.plugins(); }
@@ -68,13 +68,13 @@ private:
     void showCameraMenu();
     // EZM Camera's sources (0 primary, 1 secondary): what each is, and which shows.
     juce::PopupMenu slotMenu(int slot);
-    void showSlotMenu(int slot);
     juce::PopupMenu webcamMenu(int slot); // the devices to capture
     void chooseSlotImage(int slot, bool makeImage = true); // makeImage false: browser video's fallback
     camprofile::SourceSpec slotSpec(int slot) const;
     void setSlot(int slot, const camprofile::SourceSpec& spec);
-    void switchCameraSlot(int slot, bool mouse); // the buttons under the preview and the shortcuts
-    juce::Component* slotTarget(int slot);
+    void pressSource(const camswitch::Button& button); // a button under the preview (or its shortcut)
+    bool pressSourceKey(int digit);                     // Ctrl+digit: the button with that key (false: none)
+    void showSourceMenu(const camswitch::Button& button); // ... right-clicked
     camswitch::Facts cameraFacts();
     // Its profiles.
     juce::PopupMenu profilesMenu();

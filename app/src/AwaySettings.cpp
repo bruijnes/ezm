@@ -144,7 +144,10 @@ void AwaySettings::timerCallback()
 {
     juce::String text;
     juce::Colour colour = theme::text;
-    if (camera_.source() == VirtualCamera::Source::Browser) {
+    if (camera_.manualAway() && camera_.showingAway()) {
+        text = "On air by hand (the Away button)";
+        colour = theme::warn;
+    } else if (camera_.source() == VirtualCamera::Source::Browser) {
         text = "Not used with browser video";
         colour = theme::textMuted;
     } else if (!camera_.awayOn() && !camera_.awayTest()) {

@@ -81,6 +81,9 @@ struct Profile
 };
 
 bool sameKey(const overlay::KeySettings& a, const overlay::KeySettings& b);
+// The same picture source on air: the same kind and, for an image its file, for a webcam its
+// device (webcam::sameDevice; whatever the format). Browser video is one source.
+bool sameSource(const SourceSpec& a, const SourceSpec& b);
 
 // "Webcam · C920", "Browser", "logo.png", "(none)": for the buttons under the preview.
 juce::String shortName(const SourceSpec& spec);

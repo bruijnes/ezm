@@ -42,7 +42,9 @@ int idFor(VirtualCamera::Source kind)
 } // namespace
 
 // The Picture tab: the two sources (what each is: an image, browser video with an image
-// while no video comes, or a webcam), the transition, fit and mirror.
+// while no video comes, or a webcam): the first is what the profile starts with, the second
+// an optional other one (an image there gets a button of its own under the preview; a
+// webcam there keeps its format); the transition, fit and mirror.
 class ProfileSettings::PicturePage final : public juce::Component, private juce::Timer
 {
 public:
@@ -50,7 +52,7 @@ public:
     {
         for (int i = 0; i < 2; ++i) {
             auto& row = rows_[static_cast<std::size_t>(i)];
-            setUpLabel(row.label, i == 0 ? "Primary" : "Secondary");
+            setUpLabel(row.label, i == 0 ? "Starts with" : "Second source");
             setUpLabel(row.file, {}, false);
             row.file.setMinimumHorizontalScale(0.7f);
             if (i == 1) row.kind.addItem("None", kNoneId);
@@ -76,8 +78,9 @@ public:
         fit_.addItem("Fit (black bars)", 2);
         fit_.onChange = [this] { camera_.setFit(fit_.getSelectedId() == 2 ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill); };
         mirror_.onClick = [this] { camera_.setMirror(mirror_.getToggleState()); };
-        setUpLabel(hint_, "Ctrl+1 and Ctrl+2 (or the buttons under the preview) switch between the two sources; Ctrl+Shift+1..9 "
-                          "choose a profile. A switch fades over the transition time. The webcam's format: Camera menu.");
+        setUpLabel(hint_, "The profile starts with the first source. The buttons under the preview (Ctrl+1..9, Away Ctrl+0) put "
+                          "any image here, the browser or any connected webcam on air, fading over the transition time; "
+                          "Ctrl+Shift+1..9 choose a profile. A webcam's format: right-click its button.");
         hint_.setFont(juce::FontOptions(12.0f));
         hint_.setJustificationType(juce::Justification::topLeft);
         for (auto* c : std::initializer_list<juce::Component*>{ &transitionLabel_, &transition_, &fitLabel_, &fit_, &mirror_, &hint_ })

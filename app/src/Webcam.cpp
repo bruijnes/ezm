@@ -103,6 +103,63 @@ int find(const std::vector<Device>& devices, const juce::String& link, const juc
     return -1;
 }
 
+bool sameDevice(const Device& a, const Device& b)
+{
+    if (a.link.isNotEmpty() && b.link.isNotEmpty()) return a.link.equalsIgnoreCase(b.link);
+    return a.name.isNotEmpty() && a.name == b.name;
+}
+
+juce::String Numbers::keyOf(const Device& device)
+{
+    return device.link.isNotEmpty() ? device.link.toLowerCase() : "name:" + device.name;
+}
+
+Numbers::Numbers(const juce::StringArray& saved)
+{
+    for (const auto& key : saved) {
+        if (keys_.size() >= kMax) break;
+        keys_.add(keys_.contains(key) ? juce::String() : key); // (never one key twice)
+    }
+}
+
+bool Numbers::assign(const std::vector<Device>& connected)
+{
+    bool changed = false;
+    juce::StringArray present;
+    for (const auto& d : connected)
+        if (!isOwnCamera(d)) present.add(keyOf(d));
+    for (const auto& key : present) {
+        if (key == "name:" || keys_.contains(key)) continue;
+        int slot = keys_.indexOf(juce::String()); // a number never given
+        if (slot < 0 && keys_.size() < kMax) {
+            keys_.add({});
+            slot = keys_.size() - 1;
+        }
+        for (int i = 0; slot < 0 && i < keys_.size(); ++i) // all given: one not connected
+            if (!present.contains(keys_[i])) slot = i;
+        if (slot < 0) continue; // (more than kMax connected)
+        keys_.set(slot, key);
+        changed = true;
+    }
+    return changed;
+}
+
+int Numbers::numberOf(const Device& device) const
+{
+    const int i = keys_.indexOf(keyOf(device));
+    return i >= 0 ? i + 1 : 0;
+}
+
+Opening::Verdict Opening::update(std::int64_t nowMs, bool frameCame, Capture capture) noexcept
+{
+    if (!active_) return Verdict::Wait;
+    Verdict v = Verdict::Wait;
+    if (frameCame) v = Verdict::Ready;
+    else if (capture == Capture::Problem || nowMs - since_ >= kTimeoutMs) v = Verdict::Failed;
+    if (v != Verdict::Wait) active_ = false;
+    return v;
+}
+
 bool Listing::due(juce::uint32 nowMs, juce::uint32 minIntervalMs, juce::uint32 staleAfterMs) const noexcept
 {
     if (requests_ == 0) return true;

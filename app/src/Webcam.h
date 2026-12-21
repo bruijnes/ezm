@@ -39,6 +39,68 @@ std::vector<Device> usable(const std::vector<Device>& devices);
 // the same name; never EZM Camera. -1: not there (unplugged).
 int find(const std::vector<Device>& devices, const juce::String& link, const juce::String& name);
 
+// The same device: by its link (which tells two of the same model apart), by name only when
+// either has no link.
+bool sameDevice(const Device& a, const Device& b);
+
+// The numbers the buttons under the preview give the webcams ("Webcam 1", "Webcam 2"), kept
+// by device (its link) and saved, so that a number always means the same camera: a camera
+// unplugged keeps its number (its button goes, the others keep theirs) and gets it back when
+// plugged in again; a new one gets the lowest number never given. Only when all kMax are
+// given does a new camera take the number of one that is not connected (the lowest).
+class Numbers
+{
+public:
+    static constexpr int kMax = 16;
+    Numbers() = default;
+    explicit Numbers(const juce::StringArray& saved); // (as keys() gave them)
+
+    // Numbers the connected devices that have none yet; whether the table changed.
+    bool assign(const std::vector<Device>& connected);
+    int numberOf(const Device& device) const; // 0: none
+    const juce::StringArray& keys() const noexcept { return keys_; }
+
+    static juce::String keyOf(const Device& device); // the link (lower case), else "name:" + the name
+
+private:
+    juce::StringArray keys_; // number - 1 -> key ("": never given)
+};
+
+// Opening a webcam that is to go on air: the old picture stays on air (live) until the new
+// one's first frame comes, then the switch fades. A capture that says it cannot (busy,
+// blocked, not connected, failed), or sends nothing for kTimeoutMs, is given up: the old
+// picture stays and the reason is told. Times in milliseconds on any steady clock.
+class Opening
+{
+public:
+    static constexpr int kTimeoutMs = 8000;
+    enum class Verdict
+    {
+        Wait,   // still opening
+        Ready,  // the first frame came: switch now
+        Failed, // give up (the old picture stays)
+    };
+    enum class Capture
+    {
+        Opening,
+        Running,
+        Problem, // Disconnected, Busy, Blocked, Failed
+    };
+    void start(std::int64_t nowMs) noexcept
+    {
+        active_ = true;
+        since_ = nowMs;
+    }
+    void stop() noexcept { active_ = false; }
+    bool active() const noexcept { return active_; }
+    // Each tick while active: whether a frame came, and what the capture says.
+    Verdict update(std::int64_t nowMs, bool frameCame, Capture capture) noexcept;
+
+private:
+    bool active_ = false;
+    std::int64_t since_ = 0;
+};
+
 // When the devices are listed. Listing them (MFEnumDeviceSources) blocks the thread that
 // does it for as long as Windows' camera stack takes: usually a moment, but seconds (or
 // for good) when a camera driver or the Frame Server is stuck, so it is done on a thread

@@ -67,6 +67,8 @@ CameraPreviewState previewState(const CameraOutput& camera)
         state.label = (image ? imageLabel : juce::String("Idle frame")) + dot + "no browser video";
     else
         state.label = image ? imageLabel : "Idle frame" + dot + "no image";
+    if (camera.opening()) state.label << dot << "opening " << (camera.openingSource().webcam.name.isNotEmpty() ? camera.openingSource().webcam.name : juce::String("the webcam")) << "...";
+    else if (camera.switchError().isNotEmpty()) state.label = "Could not switch: " + camera.switchError();
     if (camera.showingOverlay()) state.label << dot << "overlay";
     if (camera.ticker() && camera.tickerMessages() > 0) state.label << dot << "ticker";
     if (camera.busy()) state.label = "Setting up...";
@@ -1091,8 +1093,10 @@ MainComponent::MainComponent()
     preview_.onClose = [this] { setPreviewShown(false); };
     addChildComponent(preview_);
     preview_.setVisible(host_.settings().getBoolValue(kPreviewKey, true));
-    cameraSwitch_.onSlot = [this](int slot) { switchCameraSlot(slot, true); };
-    cameraSwitch_.onSlotMenu = [this](int slot) { showSlotMenu(slot); };
+    cameraSwitch_.onSource = [this](const camswitch::Button& button) { pressSource(button); };
+    cameraSwitch_.onSourceMenu = [this](const camswitch::Button& button) { showSourceMenu(button); };
+    cameraSwitch_.onHeightChanged = [this] { resized(); };
+    camera_.onWebcamsChanged = [this] { cameraSwitch_.refresh(); }; // (plugged in or out: the buttons)
     cameraSwitch_.onProfile = [this](int index) { switchProfile(index); };
     cameraSwitch_.onProfileMenu = [this] {
         profilesMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraSwitch_.profileMenuButton()));
@@ -1393,7 +1397,7 @@ void MainComponent::resized()
             auto column = r.removeFromRight(width + 8).withTrimmedLeft(8);
             column.removeFromTop(2);
             preview_.setBounds(column.removeFromTop(CameraPreview::heightForWidth(width)));
-            cameraSwitch_.setBounds(column.withTrimmedTop(4).withHeight(CameraSwitch::kHeight));
+            cameraSwitch_.setBounds(column.withTrimmedTop(4).withHeight(cameraSwitch_.heightFor(column.getWidth())));
         } else {
             preview_.setBounds({});
             cameraSwitch_.setBounds({});
@@ -1593,33 +1597,42 @@ void MainComponent::showAudioMenu()
 camswitch::Facts MainComponent::cameraFacts()
 {
     using VirtualCamera::Source;
-    auto f = camswitch::factsFor(camera_.profile(), camera_.shownSlot(), camera_.enabled());
+    const auto& live = camera_.live();
+    auto f = camswitch::factsFor(camera_.profile(), live, camera_.enabled());
+    f.away = camera_.showingAway();
+    f.manualAway = camera_.manualAway();
+    f.hasAwayImage = f.hasAwayImage && camera_.awayAvailable(); // (read)
     f.browserConnected = camera_.browserConnected();
     f.browserVideo = camera_.browserSending();
-    bool listWebcams = false;
-    for (int i = 0; i < 2; ++i) {
-        auto& s = f.slots[static_cast<std::size_t>(i)];
+    // The images: the one on air as read, the others whether their file is there.
+    for (int i = 0; i < (camera_.hasSecondary() ? 2 : 1); ++i) {
         const auto& spec = camera_.slot(i);
-        if (!s.present) continue;
-        // The one showing: as read; the other: whether its file is there.
-        if (i == f.shown) s.hasImage = s.hasImage && camera_.hasImageFrame();
-        else s.hasImage = s.hasImage && spec.image.existsAsFile();
-        if (s.kind != Source::Webcam || !s.webcamChosen) continue;
-        if (i == f.shown && f.cameraOn) { // being captured: as the capture says
+        if (spec.kind != Source::Image || spec.image == juce::File()) continue;
+        const bool readable = live.kind == Source::Image && live.image == spec.image ? camera_.hasImageFrame() : spec.image.existsAsFile();
+        if (!readable) f.unreadable.push_back(spec.image);
+    }
+    // The webcams as last listed (listed again when Windows says one was plugged in or out,
+    // and now and then while this shows), numbered; the one on air as its capture says.
+    const auto& numbers = camera_.webcamNumbers();
+    for (const auto& device : camera_.listedWebcams()) f.webcams.push_back({ device, numbers.numberOf(device) });
+    if (live.kind == Source::Webcam) {
+        f.liveWebcamNumber = numbers.numberOf(live.webcam);
+        if (f.cameraOn) {
             using State = WebcamCapture::State;
             const auto status = camera_.webcamCapture().status();
-            s.webcamMissing = status.state == State::Disconnected;
+            f.liveWebcamMissing = status.state == State::Disconnected;
             if (status.state == State::Busy || status.state == State::Blocked || status.state == State::Failed)
-                s.webcamProblem = status.message.isNotEmpty() ? status.message : camera_.webcamStatus();
-        } else {
-            // In Windows' list? Listed again in the background now and then while this shows.
-            listWebcams = true;
-            s.webcamMissing = camera_.webcamsListed() && webcam::find(camera_.listedWebcams(), spec.webcam.link, spec.webcam.name) < 0;
+                f.liveWebcamProblem = status.message.isNotEmpty() ? status.message : camera_.webcamStatus();
         }
     }
-    if (const auto now = juce::Time::getMillisecondCounter(); listWebcams && (webcamsListedAt_ == 0 || now - webcamsListedAt_ >= 30000)) {
+    f.opening = camera_.opening();
+    f.openingSource = camera_.openingSource();
+    f.switchError = camera_.switchError();
+    f.switchErrorDevice = camera_.switchErrorDevice();
+    if (const auto now = juce::Time::getMillisecondCounter();
+        camera_.enabled() && (webcamsListedAt_ == 0 || now - webcamsListedAt_ >= 30000)) {
         webcamsListedAt_ = now == 0 ? 1 : now;
-        camera_.listWebcamsInBackground();
+        camera_.listWebcamsInBackground(); // (in the background: never waits)
     }
     for (const auto& p : profiles_.profiles()) f.profiles.add(p.name);
     f.activeProfile = profiles_.activeIndex();
@@ -1632,21 +1645,65 @@ void MainComponent::cameraControlsChanged()
     preview_.refresh();
 }
 
-void MainComponent::switchCameraSlot(int slot, bool mouse)
+void MainComponent::pressSource(const camswitch::Button& button)
 {
-    switch (camswitch::clickAction(slot, cameraFacts(), mouse)) {
+    switch (camswitch::clickAction(button, cameraFacts())) {
     case camswitch::Action::None: break;
-    case camswitch::Action::Switch: camera_.showSlot(slot); break;
-    case camswitch::Action::ChooseSource: showSlotMenu(slot); break;
-    case camswitch::Action::ChooseImage: chooseSlotImage(slot); break;
-    case camswitch::Action::ChooseWebcam: webcamMenu(slot).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(slotTarget(slot))); break;
+    case camswitch::Action::Show: camera_.putOnAir(button.kind == camswitch::Kind::Away ? camera_.live() : button.source); break;
+    case camswitch::Action::AwayOn: camera_.setManualAway(true); break;
+    case camswitch::Action::AwayOff: camera_.takeOffAway(); break;
+    case camswitch::Action::ChooseAway: showAwaySettings(); break;
     }
     cameraControlsChanged();
 }
 
-juce::Component* MainComponent::slotTarget(int slot)
+bool MainComponent::pressSourceKey(int digit)
 {
-    return cameraSwitch_.isShowing() ? &cameraSwitch_.slotButton(slot) : static_cast<juce::Component*>(&cameraButton_);
+    const auto row = camswitch::sources(cameraFacts());
+    const int index = camswitch::buttonForKey(row, digit);
+    if (index < 0) return false;
+    pressSource(row[static_cast<std::size_t>(index)]);
+    return true;
+}
+
+void MainComponent::showSourceMenu(const camswitch::Button& button)
+{
+    using VirtualCamera::Source;
+    if (button.kind == camswitch::Kind::Away) {
+        showAwaySettings();
+        return;
+    }
+    juce::PopupMenu menu;
+    const auto source = button.source;
+    if (button.kind == camswitch::Kind::Webcam) {
+        menu.addSectionHeader(source.webcam.name.isNotEmpty() ? source.webcam.name : juce::String("Webcam"));
+        if (camera_.live().kind == Source::Webcam && webcam::sameDevice(camera_.live().webcam, source.webcam)) {
+            juce::PopupMenu formats;
+            const auto& wanted = camera_.webcamFormat();
+            formats.addItem("Auto (1280x720 at 30 fps, or the nearest)", true, wanted.isEmpty(), [this] { camera_.setWebcamFormat({}); });
+            for (const auto& format : webcam::menuFormats(camera_.webcamCapture().status().formats)) {
+                const auto name = webcam::describe(format);
+                formats.addItem(name, true, name == wanted, [this, name] { camera_.setWebcamFormat(name); });
+            }
+            menu.addSubMenu("Format", formats);
+        } else {
+            menu.addItem("Format: when it is on air", false, false, [] {});
+        }
+    } else if (button.kind == camswitch::Kind::Image) {
+        // The profile's source that is this image.
+        const int slot = camera_.slot(0).kind == Source::Image && camera_.slot(0).image == source.image ? 0 : 1;
+        menu.addSectionHeader(source.image.getFileName());
+        menu.addItem("Another image...", [this, slot] { chooseSlotImage(slot); });
+    } else {
+        menu.addSectionHeader("Browser video");
+        menu.addItem("Pairing code: " + camera_.pairingCode(), false, false, [] {});
+        menu.addItem("How to install the browser extension...", [this] { showBrowserExtensionHelp(); });
+    }
+    menu.addSeparator();
+    // The profile's first source: what it starts with (the profile is changed, not what is on air).
+    const bool starts = camprofile::sameSource(camera_.slot(0), source);
+    menu.addItem("The profile starts with this", !starts, starts, [this, source] { setSlot(0, source); });
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(cameraSwitch_.isShowing() ? cameraSwitch_.buttonFor(button) : &cameraButton_));
 }
 
 void MainComponent::switchProfile(int index)
@@ -1662,19 +1719,17 @@ bool MainComponent::keyPressed(const juce::KeyPress& key)
 {
     const auto mods = key.getModifiers();
     if (!mods.isCommandDown() || mods.isAltDown()) return false;
-    int digit = key.getKeyCode() >= '1' && key.getKeyCode() <= '9' ? key.getKeyCode() - '0' : 0;
+    int digit = key.getKeyCode() >= '0' && key.getKeyCode() <= '9' ? key.getKeyCode() - '0' : -1;
     // Ctrl+Shift+2 and +6 are control characters on Windows (Ctrl+@, Ctrl+^), which may come
     // without their key: the digit key that is down.
-    for (int d = 1; d <= 9 && digit == 0 && mods.isShiftDown(); ++d)
+    for (int d = 1; d <= 9 && digit < 0 && mods.isShiftDown(); ++d)
         if (juce::KeyPress::isKeyCurrentlyDown('0' + d)) digit = d;
-    if (digit == 0) return false;
-    if (mods.isShiftDown()) { // Ctrl+Shift+1..9: the profile
-        switchProfile(digit - 1);
+    const auto shortcut = camswitch::shortcut(digit, mods.isShiftDown());
+    if (shortcut.profile >= 0) {
+        switchProfile(shortcut.profile);
         return true;
     }
-    if (digit > 2) return false;
-    switchCameraSlot(digit - 1, false);
-    return true;
+    return shortcut.button >= 0 && pressSourceKey(shortcut.button);
 }
 
 camprofile::SourceSpec MainComponent::slotSpec(int slot) const
@@ -1717,15 +1772,6 @@ juce::PopupMenu MainComponent::slotMenu(int slot)
         });
     }
     return menu;
-}
-
-void MainComponent::showSlotMenu(int slot)
-{
-    juce::PopupMenu menu;
-    menu.addSectionHeader(slot == 0 ? "Primary source" : "Secondary source");
-    const auto items = slotMenu(slot);
-    for (juce::PopupMenu::MenuItemIterator it(items); it.next();) menu.addItem(it.getItem());
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(slotTarget(slot)));
 }
 
 juce::PopupMenu MainComponent::webcamMenu(int slot)
@@ -1889,8 +1935,10 @@ void MainComponent::showCameraMenu()
     menu.addItem("Profile settings...", [this] { showProfileSettings(); });
     menu.addSeparator();
     const auto profile = camera_.profile();
-    menu.addSubMenu("Primary: " + camprofile::shortName(profile, 0), slotMenu(0), true, nullptr, camera_.shownSlot() == 0);
-    menu.addSubMenu("Secondary: " + camprofile::shortName(profile, 1), slotMenu(1), true, nullptr, camera_.shownSlot() == 1);
+    // The profile's sources: the one it starts with and a second one (its image gets a button
+    // of its own under the preview).
+    menu.addSubMenu("Starts with: " + camprofile::shortName(profile, 0), slotMenu(0), true, nullptr, camera_.shownSlot() == 0);
+    menu.addSubMenu("Second source: " + camprofile::shortName(profile, 1), slotMenu(1), true, nullptr, camera_.shownSlot() == 1);
     {
         // The fade between the sources and between profiles (the buttons under the preview,
         // Ctrl+1/2, Ctrl+Shift+1..9).
@@ -1935,6 +1983,14 @@ void MainComponent::showCameraMenu()
     menu.addItem("Ticker settings...", [this] { showTickerSettings(); });
     menu.addSeparator();
     menu.addItem("Away image", true, camera_.awayOn(), [this] { camera_.setAwayOn(!camera_.awayOn()); });
+    {
+        juce::PopupMenu::Item now("Away now");
+        now.isEnabled = camera_.awayAvailable();
+        now.isTicked = camera_.manualAway();
+        now.shortcutKeyDescription = "Ctrl+0";
+        now.action = [this] { pressSourceKey(0); };
+        menu.addItem(now);
+    }
     menu.addItem("Away settings...", [this] { showAwaySettings(); });
     if (installation == Installation::Outdated || installation == Installation::Installed) {
         menu.addSeparator();
