@@ -175,6 +175,7 @@ jobs:
           $plugins = @{
             'EZM Voice Strip' = 'build/plugins/voice-strip/EZMVoiceStrip_artefacts/Release/VST3'
             'EZM Arena Voice' = 'build/plugins/arena-voice/EZMArenaVoice_artefacts/Release/VST3'
+            'EZM Reverb' = 'build/plugins/reverb/EZMReverb_artefacts/Release/VST3'
           }
           New-Item -ItemType Directory -Force dist/ezm, dist/sign | Out-Null
           Copy-Item "$app/EZM.exe", "$app/EZMCamera.dll", 'build/Release/ezm-driver-install.exe' dist/ezm
@@ -193,7 +194,7 @@ jobs:
           Get-ChildItem dist/sign | ForEach-Object {
             $info = $_.VersionInfo
             Write-Output ("{0,-26} {1,-16} {2,-10} {3}" -f $_.Name, $info.ProductName, $info.FileVersion, $info.ProductVersion)
-            $product = @{ 'EZMVoiceStrip.dll' = 'EZM Voice Strip'; 'EZMArenaVoice.dll' = 'EZM Arena Voice' }[$_.Name]
+            $product = @{ 'EZMVoiceStrip.dll' = 'EZM Voice Strip'; 'EZMArenaVoice.dll' = 'EZM Arena Voice'; 'EZMReverb.dll' = 'EZM Reverb' }[$_.Name]
             if (-not $product) { $product = 'EZM' }
             if ($info.FileVersion -ne $env:VERSION -or $info.ProductVersion -ne $env:VERSION -or
                 $info.ProductName -ne $product -or $info.CompanyName -ne 'Deep Media') {
@@ -263,7 +264,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item signed/EZM.exe, signed/EZMCamera.dll, signed/ezm-driver-install.exe ezm -Force
-          foreach ($p in 'EZM Voice Strip', 'EZM Arena Voice') {
+          foreach ($p in 'EZM Voice Strip', 'EZM Arena Voice', 'EZM Reverb') {
             Copy-Item -LiteralPath "signed/$($p.Replace(' ', '')).dll" "ezm/$p.vst3/Contents/x86_64-win/$p.vst3" -Force
           }
           # Test signing uses a certificate Windows does not trust: then only check that there
@@ -271,7 +272,8 @@ jobs:
           $bad = $false
           $files = @('ezm/EZM.exe', 'ezm/EZMCamera.dll', 'ezm/ezm-driver-install.exe',
                      'ezm/EZM Voice Strip.vst3/Contents/x86_64-win/EZM Voice Strip.vst3',
-                     'ezm/EZM Arena Voice.vst3/Contents/x86_64-win/EZM Arena Voice.vst3')
+                     'ezm/EZM Arena Voice.vst3/Contents/x86_64-win/EZM Arena Voice.vst3',
+                     'ezm/EZM Reverb.vst3/Contents/x86_64-win/EZM Reverb.vst3')
           foreach ($f in $files) {
             $sig = Get-AuthenticodeSignature -LiteralPath $f
             Write-Output "$f : $($sig.Status) $($sig.SignerCertificate.Subject)"

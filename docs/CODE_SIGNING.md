@@ -36,7 +36,7 @@ SignPath.
 | `EZM.exe` | the application |
 | `EZMCamera.dll` | the media source of the EZM Camera virtual camera |
 | `ezm-driver-install.exe` | the installer's tool for the optional EZM Virtual Audio driver (see below) |
-| `EZM Voice Strip.vst3`, `EZM Arena Voice.vst3` | EZM's VST3 plugins (the binary in each bundle, `Contents\x86_64-win\`) |
+| `EZM Voice Strip.vst3`, `EZM Arena Voice.vst3`, `EZM Reverb.vst3` | EZM's VST3 plugins (the binary in each bundle, `Contents\x86_64-win\`) |
 | `EZM-Setup-<version>.exe` | the installer, built from the signed files above |
 
 Each signed file carries product name `EZM` (the plugins: their own names), company
@@ -86,8 +86,8 @@ uninstaller removes the settings when asked to.
 
 1. **build** (Windows, GitHub-hosted): builds EZM with the ASIO SDK (downloaded from
    Steinberg, SHA-256 checked), runs the tests, uploads `ezm-unsigned` (the layout of
-   `installer/build-installer.sh --from-dir`) and `ezm-sign-request` (the five binaries; the
-   plugins' binaries as `EZMVoiceStrip.dll` and `EZMArenaVoice.dll`, since SignPath knows
+   `installer/build-installer.sh --from-dir`) and `ezm-sign-request` (the six binaries; the
+   plugins' binaries as `EZMVoiceStrip.dll`, `EZMArenaVoice.dll` and `EZMReverb.dll`, since SignPath knows
    PE files by extension).
 2. **sign-binaries**: signing request with artifact configuration `binaries`
    (`.signpath/artifact-configurations/binaries.xml`); puts the signed files back into the

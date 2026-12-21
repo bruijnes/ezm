@@ -10,8 +10,8 @@ LangString LicenseTop ${LANG_DUTCH} "EZM is vrije software onder de GNU Affero G
 LangString LicenseBottom ${LANG_ENGLISH} "You do not have to accept this license to use EZM. It gives you the right to share and change EZM under its terms."
 LangString LicenseBottom ${LANG_DUTCH} "Je hoeft deze licentie niet te accepteren om EZM te gebruiken. Ze geeft je het recht EZM onder deze voorwaarden te delen en aan te passen."
 
-LangString SecAppDesc ${LANG_ENGLISH} "EZM, the Start menu shortcut, and the plugins EZM Voice Strip and EZM Arena Voice in the standard VST3 folder."
-LangString SecAppDesc ${LANG_DUTCH} "EZM, de snelkoppeling in het Startmenu, en de plugins EZM Voice Strip en EZM Arena Voice in de standaard VST3-map."
+LangString SecAppDesc ${LANG_ENGLISH} "EZM, the Start menu shortcut, and the plugins EZM Voice Strip, EZM Arena Voice and EZM Reverb in the standard VST3 folder."
+LangString SecAppDesc ${LANG_DUTCH} "EZM, de snelkoppeling in het Startmenu, en de plugins EZM Voice Strip, EZM Arena Voice en EZM Reverb in de standaard VST3-map."
 LangString SecDesktopName ${LANG_ENGLISH} "Desktop shortcut"
 LangString SecDesktopName ${LANG_DUTCH} "Snelkoppeling op het bureaublad"
 LangString SecDesktopDesc ${LANG_ENGLISH} "An EZM shortcut on the desktop of every user."

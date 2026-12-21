@@ -14,7 +14,7 @@
 ; Installs per machine:
 ;   %ProgramFiles%\Deep Media\EZM          EZM.exe, EZMCamera.dll, browser-extension\, docs
 ;                                          (Camera\ is created by the camera registration)
-;   %CommonProgramFiles%\VST3              EZM Voice Strip.vst3, EZM Arena Voice.vst3
+;   %CommonProgramFiles%\VST3              EZM Voice Strip.vst3, EZM Arena Voice.vst3, EZM Reverb.vst3
 ;   HKLM\SOFTWARE\Deep Media\EZM           InstallDir, Version, Build, VST3Dir, InstalledComponents
 ;   ...\Uninstall\EZM                      Apps & Features entry
 ; Command line (silent installs): /S, /CAMERA=0|1, /DRIVER=0|1, /DESKTOP=0|1, /LEGACY=0|1.
@@ -55,6 +55,7 @@ SetCompressor /SOLID lzma
 !define UNINSTALLER "Uninstall EZM.exe"
 !define BUNDLE1 "EZM Voice Strip.vst3"
 !define BUNDLE2 "EZM Arena Voice.vst3"
+!define BUNDLE3 "EZM Reverb.vst3"
 
 Name "${PRODUCT}"
 Caption "$(^Name) ${VERSION}"
@@ -250,9 +251,11 @@ Section "EZM" SecApp
   CreateDirectory "$VST3Dir"
   !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE1}"
   !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE2}"
+  !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE3}"
   SetOutPath "$VST3Dir"
   File /r "${STAGE}\vst3\${BUNDLE1}"
   File /r "${STAGE}\vst3\${BUNDLE2}"
+  File /r "${STAGE}\vst3\${BUNDLE3}"
   SetOutPath "$INSTDIR"
 
   ; Where EZM finds its installation (InstallInfo.h).
@@ -364,6 +367,8 @@ Section "-Finish"
   ${GetSize} "$VST3Dir\${BUNDLE1}" "/S=0K" $R3 $R1 $R2
   IntOp $R0 $R0 + $R3
   ${GetSize} "$VST3Dir\${BUNDLE2}" "/S=0K" $R3 $R1 $R2
+  IntOp $R0 $R0 + $R3
+  ${GetSize} "$VST3Dir\${BUNDLE3}" "/S=0K" $R3 $R1 $R2
   IntOp $R0 $R0 + $R3
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "EZM - Easy Mixer"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
@@ -548,6 +553,7 @@ Section "-un.EZM" UnSecApp
 
   !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE1}"
   !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE2}"
+  !insertmacro RemoveBundleOrPark "$VST3Dir" "${BUNDLE3}"
   RMDir "$VST3Dir"
 
   !insertmacro RemoveOrPark "$INSTDIR\EZM.exe"

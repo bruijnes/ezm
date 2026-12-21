@@ -10,7 +10,7 @@ and Dutch) that installs EZM per machine. It needs administrator rights.
 | `%ProgramFiles%\Deep Media\EZM` | `EZM.exe`, `EZMCamera.dll`, `browser-extension\`, `LICENSE`, `README.md`, `NOTICE.md`, `Uninstall EZM.exe` |
 | `%ProgramFiles%\Deep Media\EZM\Camera` | the registered copy of `EZMCamera.dll` (EZM Camera component; created by `EZM.exe --ezm-register-camera`) |
 | `%ProgramFiles%\Deep Media\EZM\driver` | driver package, `ezm-driver-install.exe` (driver component only) |
-| `%CommonProgramFiles%\VST3` | `EZM Voice Strip.vst3`, `EZM Arena Voice.vst3` |
+| `%CommonProgramFiles%\VST3` | `EZM Voice Strip.vst3`, `EZM Arena Voice.vst3`, `EZM Reverb.vst3` |
 | `HKLM\SOFTWARE\Deep Media\EZM` | `InstallDir`, `Version`, `Build`, `VST3Dir`, `InstalledComponents` (`camera;driver;desktop`); `Camera\` holds the camera's settings (e.g. `TraceFile`) |
 | `HKLM\...\Uninstall\EZM` | Apps & Features entry |
 | Start menu (all users) | `EZM`; optionally a desktop shortcut |
@@ -80,7 +80,7 @@ ImageMagick (`convert`) is optional: it draws the wizard images from EZM's icon.
        installer/build-installer.sh --from-dir <folder> [--driver-dir <driver package>]
 
    The folder holds `EZM.exe`, `EZMCamera.dll`, `browser-extension\`,
-   `EZM Voice Strip.vst3\`, `EZM Arena Voice.vst3\`, `ezm-driver-install.exe` and
+   `EZM Voice Strip.vst3\`, `EZM Arena Voice.vst3\`, `EZM Reverb.vst3\`, `ezm-driver-install.exe` and
    preferably `ezm.ico` (`build\app\EZM_artefacts\JuceLibraryCode\icon.ico`).
 
 The driver package (`--driver-dir`) is the output of the driver build

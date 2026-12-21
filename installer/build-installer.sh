@@ -9,7 +9,7 @@
 #   installer/build-installer.sh --from-dir <folder with the artefacts> [options]
 #
 # --from-dir holds: EZM.exe, EZMCamera.dll, browser-extension/, "EZM Voice Strip.vst3/",
-# "EZM Arena Voice.vst3/", ezm-driver-install.exe and optionally ezm.ico (else made from
+# "EZM Arena Voice.vst3/", "EZM Reverb.vst3/", ezm-driver-install.exe and optionally ezm.ico (else made from
 # assets/icon/ezm.svg).
 #
 # Options:
@@ -50,13 +50,14 @@ fi
 # Where each artefact is in a CMake build tree (Visual Studio generator) or in --from-dir.
 if [ -n "$from_dir" ]; then
     exe="$from_dir/EZM.exe"; cam="$from_dir/EZMCamera.dll"; ext="$from_dir/browser-extension"
-    strip="$from_dir/EZM Voice Strip.vst3"; arena="$from_dir/EZM Arena Voice.vst3"
+    strip="$from_dir/EZM Voice Strip.vst3"; arena="$from_dir/EZM Arena Voice.vst3"; reverb="$from_dir/EZM Reverb.vst3"
     drvtool="$from_dir/ezm-driver-install.exe"; ico="$from_dir/ezm.ico"
 elif [ -n "$build_dir" ]; then
     app="$build_dir/app/EZM_artefacts/$config"
     exe="$app/EZM.exe"; cam="$app/EZMCamera.dll"; ext="$app/browser-extension"
     strip="$build_dir/plugins/voice-strip/EZMVoiceStrip_artefacts/$config/VST3/EZM Voice Strip.vst3"
     arena="$build_dir/plugins/arena-voice/EZMArenaVoice_artefacts/$config/VST3/EZM Arena Voice.vst3"
+    reverb="$build_dir/plugins/reverb/EZMReverb_artefacts/$config/VST3/EZM Reverb.vst3"
     drvtool="$build_dir/$config/ezm-driver-install.exe"; ico="$build_dir/app/EZM_artefacts/JuceLibraryCode/icon.ico"
 else
     echo "give --build-dir or --from-dir" >&2; exit 2
@@ -72,14 +73,14 @@ if [ -z "$version" ]; then
     version="$base.$(git -C "$repo" rev-list --count HEAD)"
 fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: '$version'" >&2; exit 1; }
-for d in "$ext" "$strip" "$arena"; do [ -d "$d" ] || { echo "missing: $d" >&2; exit 1; }; done
+for d in "$ext" "$strip" "$arena" "$reverb"; do [ -d "$d" ] || { echo "missing: $d" >&2; exit 1; }; done
 
 stage="$out/stage"
 rm -rf "$stage"
 mkdir -p "$stage/app" "$stage/vst3" "$stage/docs"
 cp "$exe" "$cam" "$drvtool" "$stage/app/"
 cp -r "$ext" "$stage/app/browser-extension"
-cp -r "$strip" "$arena" "$stage/vst3/"
+cp -r "$strip" "$arena" "$reverb" "$stage/vst3/"
 cp "$repo/LICENSE" "$repo/README.md" "$stage/docs/"
 cp "$repo/camera/NOTICE.md" "$stage/docs/NOTICE.md"
 
