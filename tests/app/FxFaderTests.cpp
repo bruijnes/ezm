@@ -286,3 +286,90 @@ TEST_CASE("fx fader: session round trip, mixer and MCU layout")
     CHECK(g2.nodesOfKind(NodeKind::Control).size() == 1);
     CHECK(g2.nodesOfKind(NodeKind::Strip).size() == 2);
 }
+
+// End to end with the real plugin, as EZM hosts it: two EZM Reverb VST3s (one per microphone)
+// on one FX fader. Runs when EZM_TEST_REVERB_VST3 names the built EZM Reverb.vst3 bundle.
+TEST_CASE("fx fader: one fader, two hosted EZM Reverb VST3s")
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable("EZM_TEST_REVERB_VST3", {});
+    if (path.isEmpty()) {
+        std::cout << "    skipped: set EZM_TEST_REVERB_VST3 to the EZM Reverb.vst3 bundle\n";
+        return;
+    }
+    juce::ScopedJuceInitialiser_GUI gui;
+    constexpr double fs = 48000.0;
+    constexpr int block = 128;
+    PluginHost host;
+    Session session;
+    RoutingGraph graph;
+    session.build(graph, kInputs, kOutputs);
+    std::vector<std::shared_ptr<PluginInsert>> inserts;
+    for (const auto* mic : { "Mic 1", "Mic 2" }) {
+        juce::String error;
+        auto insert = host.load(juce::File(path), fs, block, error);
+        CHECK(insert != nullptr);
+        if (insert == nullptr) {
+            std::cout << "    " << error << "\n";
+            return;
+        }
+        insert->ensurePrepared(fs, block, 2);
+        graph.state(session.find(mic)->id)->inserts.push_back(insert);
+        inserts.push_back(insert);
+    }
+    const auto key = session.addFxFader("Reverb", graph, -20.0f);
+    for (auto& insert : inserts) {
+        auto* wet = fxfader::defaultParameter(insert->plugin());
+        CHECK(wet != nullptr);
+        if (wet == nullptr) return;
+        fxfader::link(*insert, key, fxfader::parameterKey(*wet));
+    }
+
+    // The reverb each insert adds to steady noise (dry on: output - input), in dB.
+    std::uint32_t seed = 5;
+    auto wetLevel = [&](PluginInsert& insert) {
+        std::vector<float> l(block), r(block);
+        double in = 0.0, diff = 0.0;
+        for (int b = 0; b < static_cast<int>(fs / block); ++b) {
+            for (int i = 0; i < block; ++i)
+                l[static_cast<std::size_t>(i)] = r[static_cast<std::size_t>(i)] =
+                    static_cast<float>((seed = seed * 1664525u + 1013904223u) >> 8) / 16777216.0f - 0.5f;
+            const auto dry = l;
+            float* ch[] = { l.data(), r.data() };
+            insert.process(ch, 2, block);
+            if (b < static_cast<int>(fs / block) / 2) continue; // let the tail build up
+            for (int i = 0; i < block; ++i) {
+                const auto k = static_cast<std::size_t>(i);
+                in += static_cast<double>(dry[k]) * dry[k];
+                diff += static_cast<double>(l[k] - dry[k]) * (l[k] - dry[k]);
+            }
+        }
+        return diff <= 0.0 ? -200.0 : 10.0 * std::log10(diff / in);
+    };
+    auto wetParam = [&](PluginInsert& insert) { return fxfader::findParameter(insert.plugin(), insert.faderLink().param); };
+
+    fxfader::sync(session, graph, 10.0f);
+    for (auto& insert : inserts) CHECK(wetParam(*insert)->getCurrentValueAsText() == "-20.0");
+    const double quiet[] = { wetLevel(*inserts[0]), wetLevel(*inserts[1]) };
+    graph.state(session.find(key)->id)->gainDb.store(-6.0f); // the fader moves (GUI or MCU)
+    fxfader::sync(session, graph, 10.0f);
+    for (auto& insert : inserts) CHECK(wetParam(*insert)->getCurrentValueAsText() == "-6.0");
+    const double loud[] = { wetLevel(*inserts[0]), wetLevel(*inserts[1]) };
+    for (int i = 0; i < 2; ++i) {
+        std::cout << "    insert " << i + 1 << ": reverb " << quiet[i] << " dB at fader -20, " << loud[i] << " dB at -6\n";
+        CHECK(std::abs((loud[i] - quiet[i]) - 14.0) < 1.5);
+    }
+    graph.state(session.find(key)->id)->mute.store(true); // M: wet off, both
+    fxfader::sync(session, graph, 10.0f);
+    for (auto& insert : inserts) {
+        CHECK(wetParam(*insert)->getCurrentValueAsText() == "-inf");
+        CHECK(wetLevel(*insert) < -100.0);
+    }
+    // The plugin's own knob (as its editor sets it): the fader and the other insert follow.
+    graph.state(session.find(key)->id)->mute.store(false);
+    fxfader::sync(session, graph, 10.0f);
+    auto* knob = wetParam(*inserts[1]);
+    knob->setValueNotifyingHost(knob->getValueForText("-9"));
+    fxfader::sync(session, graph, 10.0f);
+    CHECK_NEAR(graph.state(session.find(key)->id)->gainDb.load(), -9.0, 0.05);
+    CHECK(wetParam(*inserts[0])->getCurrentValueAsText() == "-9.0");
+}
