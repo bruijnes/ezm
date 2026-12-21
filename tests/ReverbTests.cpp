@@ -251,7 +251,9 @@ TEST_CASE("reverb: CPU per 128-sample block")
     }
     const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / blocks;
     std::cout << "    " << us << " us per 128-sample stereo block at 48 kHz (budget 2667 us)\n";
+#ifdef NDEBUG // an optimised build: a debug build is many times slower
     CHECK(us < 400.0);
+#endif
 }
 
 TEST_CASE("reverb: wet level, steady noise in")
