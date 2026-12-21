@@ -72,6 +72,7 @@ public:
     NodeId addOutput(std::string name, std::vector<int> deviceChannels);
     NodeId addStrip(std::string name, int numChannels, bool monoSource = false);
     NodeId addBus(std::string name, int numChannels = 2);
+    NodeId addControl(std::string name);
     bool removeNode(NodeId id);
 
     ConnectResult connect(NodeId from, NodeId to, float gainDb = 0.0f);

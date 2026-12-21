@@ -76,6 +76,12 @@ NodeId McuSurface::stripAt(int slot) const
     return i < strips.size() ? strips[i] : kInvalidNode;
 }
 
+bool McuSurface::hasPanAndTrim(NodeId id) const
+{
+    const auto* d = graph_.node(id);
+    return d != nullptr && d->kind != NodeKind::Control;
+}
+
 NodeId McuSurface::faderTarget(int fader) const
 {
     return fader == kMasterFader ? master_ : stripAt(fader);
@@ -104,7 +110,7 @@ void McuSurface::handleMidi(const std::uint8_t* data, std::size_t size)
         break;
 
     case EventType::VPot:
-        if (auto* st = graph_.state(stripAt(e.strip))) {
+        if (auto* st = hasPanAndTrim(stripAt(e.strip)) ? graph_.state(stripAt(e.strip)) : nullptr) {
             if (vpotMode_ == VPotMode::Trim)
                 st->trimDb.store(std::clamp(st->trimDb.load() + 0.5f * static_cast<float>(e.delta), -kTrimRangeDb, kTrimRangeDb));
             else
@@ -123,7 +129,7 @@ void McuSurface::handleMidi(const std::uint8_t* data, std::size_t size)
             st->solo.store(!st->solo.load());
         else if (e.note >= note::Select && e.note < note::Select + kNumStrips && st)
             selected_ = id;
-        else if (e.note >= note::VPotPush && e.note < note::VPotPush + kNumStrips && st)
+        else if (e.note >= note::VPotPush && e.note < note::VPotPush + kNumStrips && st && hasPanAndTrim(id))
             (vpotMode_ == VPotMode::Trim ? st->trimDb : st->pan).store(0.0f);
         else if (e.note == note::AssignTrack || e.note == note::AssignPan) {
             vpotMode_ = e.note == note::AssignTrack ? VPotMode::Trim : VPotMode::Pan;
@@ -197,13 +203,14 @@ std::vector<Message> McuSurface::refresh()
         if (solo != c.solo) out.push_back(led(note::Solo + strip, (c.solo = solo)));
         if (select != c.select) out.push_back(led(note::Select + strip, (c.select = select)));
 
-        const bool trimMode = vpotMode_ == VPotMode::Trim;
-        const float ringValue = !st ? 0.5f
+        const bool trimMode = vpotMode_ == VPotMode::Trim && hasPanAndTrim(id);
+        const bool ringOn = st && hasPanAndTrim(id); // an FX fader has no V-Pot: its ring stays dark
+        const float ringValue = !ringOn ? 0.5f
                               : trimMode ? (st->trimDb.load() + kTrimRangeDb) / (2.0f * kTrimRangeDb)
                                          : (st->pan.load() + 1.0f) * 0.5f;
         const auto ringMsg = vpotRing(f, ringValue, true);
-        if (const int ring = st ? ringMsg[2] : 0; ring != c.ring) {
-            out.push_back(st ? ringMsg : Message{ 0xB0, static_cast<std::uint8_t>(0x30 + f), 0x00 });
+        if (const int ring = ringOn ? ringMsg[2] : 0; ring != c.ring) {
+            out.push_back(ringOn ? ringMsg : Message{ 0xB0, static_cast<std::uint8_t>(0x30 + f), 0x00 });
             c.ring = ring;
         }
 

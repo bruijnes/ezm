@@ -131,6 +131,7 @@ bool MixEngine::commit(const RoutingGraph& graph)
     std::size_t numBuffers = 0;
     for (NodeId id : *order) {
         const NodeDesc& d = *graph.node(id);
+        if (d.kind == NodeKind::Control) continue; // no audio
         CompiledNode cn;
         cn.kind = d.kind;
         cn.numIn = d.numChannels;
@@ -278,6 +279,7 @@ void MixEngine::Plan::render(const float* const* inputs, int numInputs, float* c
 
         switch (nd.kind) {
         case NodeKind::Input:
+        case NodeKind::Control:
             break;
 
         case NodeKind::Strip: {

@@ -347,3 +347,23 @@ TEST_CASE("engine: the pre meter shows the input before trim, inserts, fader and
     CHECK_NEAR(st.preMeters[1].take(kMeterGui), 0.2, 1e-6);
     CHECK_NEAR(st.meters[0].take(kMeterGui), 0.0, 1e-6);
 }
+
+TEST_CASE("engine: a control node (FX fader) carries no audio and takes no routes")
+{
+    Rig rig(1, 2);
+    RoutingGraph g;
+    const auto mic = g.addInput("Mic", { 0 });
+    const auto strip = g.addStrip("Mic", 1);
+    const auto out = g.addOutput("Out", { 0, 1 });
+    const auto fx = g.addControl("Reverb 1");
+    g.connect(mic, strip);
+    g.connect(strip, out);
+    CHECK(!g.connect(strip, fx));
+    CHECK(!g.connect(fx, out));
+    CHECK(rig.engine.commit(g));
+    rig.setInput(0, 1.0f);
+    g.state(fx)->gainDb.store(-100.0f);
+    g.state(fx)->mute.store(true);
+    rig.run();
+    CHECK_NEAR(rig.last(0), kCentre, 1e-5);
+}

@@ -29,6 +29,7 @@ target_sources(EZM PRIVATE
     src/BridgeInput.cpp
     src/DebugRecorder.cpp
     src/PluginInsert.cpp
+    src/FxFaders.cpp
     src/Session.cpp
     src/SurfaceLink.cpp
     src/Updater.cpp
@@ -115,6 +116,7 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/WebcamTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/CameraSwitchTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/CameraProfileTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/FxFaderTests.cpp
     src/Away.cpp
     src/Overlay.cpp
     src/Webcam.cpp
@@ -131,6 +133,7 @@ target_sources(ezm_app_tests PRIVATE
     src/WebcamCapture.cpp
     src/Session.cpp
     src/PluginInsert.cpp
+    src/FxFaders.cpp
     src/Updater.cpp
     src/InstallInfo.cpp
     src/Legacy.cpp)
@@ -149,4 +152,5 @@ target_link_libraries(ezm_app_tests PRIVATE
 # EZM's own effect plugins.
 add_subdirectory(${PROJECT_SOURCE_DIR}/plugins/arena-voice ${CMAKE_BINARY_DIR}/plugins/arena-voice)
 add_subdirectory(${PROJECT_SOURCE_DIR}/plugins/voice-strip ${CMAKE_BINARY_DIR}/plugins/voice-strip)
+add_subdirectory(${PROJECT_SOURCE_DIR}/plugins/reverb ${CMAKE_BINARY_DIR}/plugins/reverb)
 add_subdirectory(${PROJECT_SOURCE_DIR}/plugins/common ${CMAKE_BINARY_DIR}/plugins/common)

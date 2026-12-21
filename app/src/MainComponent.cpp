@@ -3,6 +3,7 @@
 #include "MainComponent.h"
 
 #include "BuildInfo.h"
+#include "FxFaders.h"
 #include "LevelMeter.h"
 #include "AwaySettings.h"
 #include "OverlaySettings.h"
@@ -133,6 +134,9 @@ public:
         layoutRows();
     }
 
+    // The session's strips changed elsewhere (an FX fader added or removed).
+    void refresh() { rebuild(); }
+
 private:
     struct Row
     {
@@ -156,8 +160,11 @@ private:
             row->activity.setJustificationType(juce::Justification::centredRight);
             row->name.setText(strip->displayName, juce::dontSendNotification);
             row->name.setEditable(false, true, false); // double-click to rename
-            row->name.setTooltip("Double-click to rename (channel " + strip->deviceName
-                                 + "). Leave it empty for the device's name.");
+            row->name.setTooltip(strip->fxFader ? juce::String("FX fader: it moves plugin parameters (a channel's FX menu, "
+                                                               "Control with fader). Double-click to rename.")
+                                                : "Double-click to rename (channel " + strip->deviceName
+                                                      + "). Leave it empty for the device's name.");
+            if (strip->fxFader) row->name.setColour(juce::Label::textColourId, kAccent);
             row->name.onTextChange = [this, strip, label = &row->name] {
                 const auto text = label->getText().trim();
                 strip->customName = text == strip->deviceName ? juce::String() : text;
@@ -190,10 +197,12 @@ private:
             row->up.onClick = [this, strip] { session_.move(*strip, -1); changed(false); };
             row->down.onClick = [this, strip] { session_.move(*strip, +1); changed(false); };
 
-            for (juce::Component* c : std::initializer_list<juce::Component*>{ &row->name, &row->activity, &row->stereo,
-                                                                               &row->mixer, &row->surface, &row->position,
-                                                                               &row->up, &row->down })
+            for (juce::Component* c : std::initializer_list<juce::Component*>{ &row->name, &row->activity, &row->mixer,
+                                                                               &row->surface, &row->position, &row->up,
+                                                                               &row->down })
                 rows_.addAndMakeVisible(c);
+            rows_.addChildComponent(row->stereo);
+            row->stereo.setVisible(!strip->fxFader); // an FX fader has no channel to pair
             items_.push_back(std::move(row));
         }
 
@@ -305,7 +314,14 @@ private:
     std::vector<std::unique_ptr<Row>> items_;
 };
 
-class StripComponent final : public juce::Component
+// A strip in the mixer: a channel or an FX fader.
+class MixerStrip : public juce::Component
+{
+public:
+    virtual void syncFromState() = 0;
+};
+
+class StripComponent final : public MixerStrip
 {
 public:
     StripComponent(MainComponent& owner, ezm::NodeId id) : owner_(owner), id_(id)
@@ -392,7 +408,7 @@ public:
 
     ezm::NodeId id() const noexcept { return id_; }
 
-    void syncFromState()
+    void syncFromState() override
     {
         auto& s = state();
         const auto sync = [](juce::Slider& slider, double v) {
@@ -511,6 +527,9 @@ private:
                 auto& ins = *state().inserts[static_cast<std::size_t>(i)];
                 ins.setBypassed(!ins.bypassed());
             });
+            if (auto plugin = std::dynamic_pointer_cast<PluginInsert>(inserts[static_cast<std::size_t>(i)]))
+                sub.addSubMenu("Control with fader", owner_.fxFaderMenu(plugin), true, nullptr,
+                               plugin->faderLink().fader.isNotEmpty());
             sub.addItem("Remove", [this, i] {
                 auto& list = state().inserts;
                 list.erase(list.begin() + i);
@@ -556,6 +575,117 @@ private:
     ModeTag meterMode_;
     bool meterPost_ = false;
     std::unique_ptr<juce::FileChooser> chooser_;
+};
+
+// An FX fader in the mixer (FxFaders.h): name (double-click to rename), a menu with what it
+// controls and Delete, the fader in dB and M (the linked parameters off). The tooltips
+// list the inserts it moves.
+class FxFaderStripComponent final : public MixerStrip
+{
+public:
+    FxFaderStripComponent(MainComponent& owner, ezm::NodeId id) : owner_(owner), id_(id)
+    {
+        name_.setText(owner_.host().graph().node(id)->name, juce::dontSendNotification);
+        name_.setJustificationType(juce::Justification::centred);
+        name_.setEditable(false, true, false);
+        name_.onTextChange = [this] { owner_.renameStrip(id_, name_.getText()); };
+        addAndMakeVisible(name_);
+        kind_.setText("FX FADER", juce::dontSendNotification);
+        kind_.setJustificationType(juce::Justification::centred);
+        kind_.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+        kind_.setColour(juce::Label::textColourId, kAccent);
+        addAndMakeVisible(kind_);
+        menu_.onClick = [this] { showMenu(); };
+        addAndMakeVisible(menu_);
+
+        fader_.setSliderStyle(juce::Slider::LinearVertical);
+        fader_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 60, 18);
+        fader_.setRange(0.0, 1.0);
+        fader_.textFromValueFunction = [this](double pos) {
+            const float db = ezm::fader::positionToDb(static_cast<float>(pos), owner_.faderMaxDb());
+            return db <= ezm::fader::kMinDb ? juce::String("-inf") : juce::String(db, 1) + " dB";
+        };
+        fader_.valueFromTextFunction = [this](const juce::String& text) {
+            return static_cast<double>(ezm::fader::dbToPosition(text.getFloatValue(), owner_.faderMaxDb()));
+        };
+        fader_.setDoubleClickReturnValue(true, ezm::fader::dbToPosition(0.0f, owner_.faderMaxDb()));
+        fader_.updateText(); // the text box was filled before textFromValueFunction existed
+        fader_.onValueChange = [this] {
+            if (auto* st = owner_.host().graph().state(id_))
+                st->gainDb.store(ezm::fader::positionToDb(static_cast<float>(fader_.getValue()), owner_.faderMaxDb()));
+        };
+        addAndMakeVisible(fader_);
+        mute_.setClickingTogglesState(true);
+        mute_.setColour(juce::TextButton::buttonOnColourId, theme::mute);
+        mute_.setColour(juce::TextButton::textColourOnId, theme::onAccent);
+        mute_.onClick = [this] {
+            if (auto* st = owner_.host().graph().state(id_)) st->mute.store(mute_.getToggleState());
+        };
+        addAndMakeVisible(mute_);
+        updateTooltips();
+        syncFromState();
+    }
+
+    void syncFromState() override
+    {
+        auto* st = owner_.host().graph().state(id_);
+        if (st == nullptr) return; // deleted; the mixer is redrawn next
+        auto& s = *st;
+        const double pos = ezm::fader::dbToPosition(s.gainDb.load(), owner_.faderMaxDb());
+        if (!fader_.isMouseButtonDown() && std::abs(fader_.getValue() - pos) > 1e-4)
+            fader_.setValue(pos, juce::dontSendNotification);
+        mute_.setToggleState(s.mute.load(), juce::dontSendNotification);
+        if (++ticks_ % 30 == 0) updateTooltips(); // links change from the channels' FX menus
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().reduced(2).toFloat();
+        g.setColour(kPanel);
+        g.fillRoundedRectangle(r, 4.0f);
+        g.setColour(kAccent.withAlpha(0.6f));
+        g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        // Lined up with the channel strips: name, FX row, MIC row, then the fader.
+        auto r = getLocalBounds().reduced(6);
+        name_.setBounds(r.removeFromTop(20));
+        menu_.setBounds(r.removeFromTop(24).reduced(2));
+        kind_.setBounds(r.removeFromTop(24));
+        r.removeFromTop(48 + 12 + 6 + kReadoutRow);
+        mute_.setBounds(r.removeFromBottom(26).reduced(2));
+        fader_.setBounds(r.withTrimmedRight(13));
+    }
+
+private:
+    void updateTooltips()
+    {
+        const auto text = owner_.describeFxFader(id_);
+        for (auto* c : std::initializer_list<juce::SettableTooltipClient*>{ &name_, &kind_, &fader_, &menu_ }) c->setTooltip(text);
+        mute_.setTooltip("Off: every linked parameter to the bottom of its range (a reverb's wet to -inf).");
+    }
+
+    void showMenu()
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader(owner_.host().graph().node(id_)->name);
+        for (const auto& line : juce::StringArray::fromLines(owner_.describeFxFader(id_)))
+            if (line.startsWith("  ")) menu.addItem(line.trim(), false, false, nullptr);
+        menu.addSeparator();
+        menu.addItem("Delete FX fader", [safe = juce::Component::SafePointer<MainComponent>(&owner_), id = id_] {
+            if (safe != nullptr) safe->deleteFxFader(id);
+        });
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menu_));
+    }
+
+    MainComponent& owner_;
+    ezm::NodeId id_;
+    juce::Label name_, kind_;
+    juce::TextButton menu_{ "FX" }, mute_{ "M" };
+    juce::Slider fader_;
+    int ticks_ = 0;
 };
 
 // Rows: strips and buses. Columns: buses and outputs. A filled cell is a route; buses
@@ -769,7 +899,8 @@ private:
         auto& session = host_.session();
         columns_ = session.destinations();
         rows_.clear();
-        for (auto* s : session.present()) rows_.push_back({ s->displayName, s->id, false });
+        for (auto* s : session.present())
+            if (!s->fxFader) rows_.push_back({ s->displayName, s->id, false });
         for (const auto& b : session.buses()) rows_.push_back({ b.name, b.id, true });
         cells_.setSize(static_cast<int>(columns_.size()) * kCellW, static_cast<int>(rows_.size()) * kCellH);
         header_.repaint();
@@ -1069,10 +1200,89 @@ void MainComponent::applyLayout()
 
     strips_.clear();
     for (auto id : session.mixerOrder()) {
-        strips_.push_back(std::make_unique<StripComponent>(*this, id));
+        if (graph.node(id)->kind == ezm::NodeKind::Control)
+            strips_.push_back(std::make_unique<FxFaderStripComponent>(*this, id));
+        else
+            strips_.push_back(std::make_unique<StripComponent>(*this, id));
         stripHolder_.addAndMakeVisible(*strips_.back());
     }
     resized();
+}
+
+juce::PopupMenu MainComponent::fxFaderMenu(std::shared_ptr<PluginInsert> insert)
+{
+    juce::PopupMenu menu;
+    const auto current = insert->faderLink();
+    auto* preset = fxfader::defaultParameter(insert->plugin());
+    const auto params = fxfader::controllable(insert->plugin());
+    // One fader as a menu entry: EZM Reverb links its Wet at once; for other plugins the
+    // entry opens the list of their parameters.
+    auto entry = [&](const juce::String& text, bool linked, std::function<void(const juce::String&)> choose) {
+        if (preset != nullptr) {
+            menu.addItem(text, true, linked, [choose, key = fxfader::parameterKey(*preset)] { choose(key); });
+            return;
+        }
+        juce::PopupMenu sub;
+        for (auto* p : params) {
+            const auto key = fxfader::parameterKey(*p);
+            sub.addItem(p->getName(48), true, linked && key == current.param, [choose, key] { choose(key); });
+            if (sub.getNumItems() >= 300) break;
+        }
+        menu.addSubMenu(text, sub, !params.isEmpty(), nullptr, linked);
+    };
+    for (const auto* s : host_.session().present())
+        if (s->fxFader)
+            entry(s->displayName, current.fader == s->key, [this, insert, key = s->key](const juce::String& param) {
+                fxfader::link(*insert, key, param);
+                fxFadersChanged();
+            });
+    menu.addSeparator();
+    entry("New FX fader", false, [this, insert](const juce::String& param) { newFxFader(insert, param); });
+    menu.addItem("None", true, current.fader.isEmpty(), [this, insert] {
+        fxfader::unlink(*insert);
+        fxFadersChanged();
+    });
+    return menu;
+}
+
+void MainComponent::newFxFader(std::shared_ptr<PluginInsert> insert, const juce::String& paramKey)
+{
+    auto* param = fxfader::findParameter(insert->plugin(), paramKey);
+    if (param == nullptr) return;
+    // Named after what it does ("Reverb", then "Reverb 2"), starting at the parameter's value.
+    const auto base = insert->plugin().getName() == "EZM Reverb" ? juce::String("Reverb") : param->getName(20);
+    const auto key = host_.session().addFxFader(base, host_.graph(),
+                                                fxfader::toFaderDb(*param, param->getValue(), faderMaxDb_));
+    fxfader::link(*insert, key, paramKey);
+    fxFadersChanged();
+}
+
+juce::String MainComponent::describeFxFader(ezm::NodeId fader)
+{
+    for (const auto* s : host_.session().present())
+        if (s->id == fader) return fxfader::describe(host_.session(), host_.graph(), *s);
+    return {};
+}
+
+void MainComponent::deleteFxFader(ezm::NodeId fader)
+{
+    for (const auto* s : host_.session().present())
+        if (s->id == fader && s->fxFader) {
+            host_.session().removeFxFader(s->key, host_.graph());
+            fxFadersChanged();
+            return;
+        }
+}
+
+void MainComponent::fxFadersChanged()
+{
+    // The session's strips may have moved in memory: the Faders dialog re-reads them now.
+    if (auto* editor = dynamic_cast<LayoutEditor*>(layoutEditor_.getComponent())) editor->refresh();
+    host_.saveSession();
+    // Later: the caller may be a menu of a strip that this replaces.
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
+        if (safe != nullptr) safe->applyLayout();
+    });
 }
 
 void MainComponent::showSessionMenu()
@@ -1119,14 +1329,16 @@ void MainComponent::showRoutingMatrix()
 void MainComponent::showLayoutEditor()
 {
     juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned(new LayoutEditor(host_.session(), [this](bool rebuildGraph) {
+    auto* editor = new LayoutEditor(host_.session(), [this](bool rebuildGraph) {
         if (rebuildGraph)
             host_.rebuildSession(); // calls rebuildStrips() through onSessionRebuilt
         else
             applyLayout();
         host_.saveSession();
     }, [this](const Session::Strip& strip) { return inactivity(strip); },
-       [this] { return activityClock() - activityStart_; }));
+       [this] { return activityClock() - activityStart_; });
+    layoutEditor_ = editor;
+    options.content.setOwned(editor);
     options.dialogTitle = "Faders";
     options.dialogBackgroundColour = kBackground;
     options.useNativeTitleBar = true;
@@ -1209,7 +1421,7 @@ void MainComponent::trackActivity()
     const auto now = activityClock();
     auto& graph = host_.graph();
     for (const auto* strip : host_.session().present())
-        if (auto* st = graph.state(strip->id))
+        if (auto* st = strip->fxFader ? nullptr : graph.state(strip->id))
             activity_.observe(strip->key,
                               std::max(st->inputMeters[0].take(ezm::kMeterActivity),
                                        st->inputMeters[1].take(ezm::kMeterActivity)),
@@ -1218,6 +1430,7 @@ void MainComponent::trackActivity()
 
 activity::Reason MainComponent::inactivity(const Session::Strip& strip) const
 {
+    if (strip.fxFader) return activity::Reason::Active; // no audio of its own: never hidden as inactive
     const auto& graph = host_.graph();
     auto facts = activity_.facts(strip.key, activityClock());
     facts.routed = std::any_of(graph.routes().begin(), graph.routes().end(),
@@ -1230,6 +1443,7 @@ activity::Reason MainComponent::inactivity(const Session::Strip& strip) const
 void MainComponent::timerCallback()
 {
     interlock_.poll(host_.graph(), host_.monitorOutput());
+    fxfader::sync(host_.session(), host_.graph(), faderMaxDb_); // FX faders <-> plugin parameters
     trackActivity();
     for (auto& s : strips_) s->syncFromState();
     for (auto& o : outputs_) o->syncFromState();

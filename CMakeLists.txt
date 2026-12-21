@@ -50,8 +50,9 @@ include(cmake/RNNoise.cmake)
 add_library(ezm_fx STATIC
     plugins/arena-voice/ArenaVoiceDsp.cpp
     plugins/voice-clean/VoiceCleanDsp.cpp
-    plugins/voice-strip/VoiceStripDsp.cpp)
-target_include_directories(ezm_fx PUBLIC plugins/arena-voice plugins/voice-clean plugins/voice-strip)
+    plugins/voice-strip/VoiceStripDsp.cpp
+    plugins/reverb/ReverbDsp.cpp)
+target_include_directories(ezm_fx PUBLIC plugins/arena-voice plugins/voice-clean plugins/voice-strip plugins/reverb)
 target_link_libraries(ezm_fx PUBLIC ezm_rnnoise)
 if(MSVC)
     target_compile_options(ezm_core PRIVATE /W4 /permissive-)
@@ -75,6 +76,7 @@ if(EZM_BUILD_TESTS)
         tests/ArenaVoiceTests.cpp
         tests/VoiceCleanTests.cpp
         tests/VoiceStripTests.cpp
+        tests/ReverbTests.cpp
     )
     target_link_libraries(ezm_tests PRIVATE ezm_core ezm_fx)
     add_test(NAME ezm_tests COMMAND ezm_tests)

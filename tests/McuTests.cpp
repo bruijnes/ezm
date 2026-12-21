@@ -204,3 +204,31 @@ TEST_CASE("mcu surface: outputs and buses on faders, master on any output")
     send(s, faderPosition(kMasterFader, 0.5f));
     CHECK_NEAR(g.state(monitors)->gainDb.load(), -10.0, 0.01);
 }
+
+TEST_CASE("mcu surface: an FX fader (control node) has fader and mute, no V-Pot or solo")
+{
+    RoutingGraph g;
+    const auto a = g.addStrip("A", 1);
+    const auto fx = g.addControl("Reverb 1");
+    McuSurface s(g);
+    s.setLayout({ a, fx });
+    auto msgs = s.refresh();
+    CHECK(contains(msgs, lcd(7, "Reverb ")));
+    CHECK(contains(msgs, lcd(kLcdWidth + 7, "  +0.0 ")));
+
+    send(s, faderPosition(1, 0.5f));
+    CHECK_NEAR(g.state(fx)->gainDb.load(), -10.0, 0.01);
+    send(s, { 0x90, note::Mute + 1, 0x7F });
+    CHECK(g.state(fx)->mute.load());
+    send(s, { 0x90, note::Solo + 1, 0x7F });
+    CHECK(!g.state(fx)->solo.load());
+    send(s, { 0xB0, 0x11, 0x04 }); // V-Pot 2: nothing to turn
+    CHECK_NEAR(g.state(fx)->pan.load(), 0.0, 1e-6);
+    send(s, { 0x90, note::AssignTrack, 0x7F }); // trim mode: the FX fader still shows its level
+    msgs = s.refresh();
+    CHECK(contains(msgs, lcd(kLcdWidth, "T+0.0  ")));
+    CHECK(!contains(msgs, lcd(kLcdWidth + 7, "T+0.0  ")));
+    // Without a layout (every strip), control nodes are not on the surface.
+    s.clearLayout();
+    CHECK(contains(s.refresh(), lcd(7, "       ")));
+}

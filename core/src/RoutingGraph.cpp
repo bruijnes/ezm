@@ -15,6 +15,7 @@ const char* toString(NodeKind kind)
     case NodeKind::Strip: return "strip";
     case NodeKind::Bus: return "bus";
     case NodeKind::Output: return "output";
+    case NodeKind::Control: return "control";
     }
     return "?";
 }
@@ -56,6 +57,11 @@ NodeId RoutingGraph::addStrip(std::string name, int numChannels, bool monoSource
 NodeId RoutingGraph::addBus(std::string name, int numChannels)
 {
     return addNode(NodeKind::Bus, std::move(name), numChannels, {});
+}
+
+NodeId RoutingGraph::addControl(std::string name)
+{
+    return addNode(NodeKind::Control, std::move(name), 1, {});
 }
 
 bool RoutingGraph::removeNode(NodeId id)
@@ -140,6 +146,7 @@ ConnectResult RoutingGraph::connect(NodeId from, NodeId to, float gainDb)
     if (from == to) return { false, "a node cannot feed itself", {} };
     if (src->kind == NodeKind::Output) return { false, "an output cannot be a route source", {} };
     if (dst->kind == NodeKind::Input) return { false, "an input cannot be a route destination", {} };
+    if (src->kind == NodeKind::Control || dst->kind == NodeKind::Control) return { false, "a control fader carries no audio", {} };
     if (route(from, to)) return { false, "route already exists", {} };
 
     // A new edge from->to closes a loop iff `from` is already reachable from `to`,
