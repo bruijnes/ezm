@@ -247,14 +247,16 @@ public:
     // The capture's state ("1280x720 30 fps MJPG, 30 fps", "Webcam disconnected", ...),
     // with the device's formats once it was opened.
     juce::String webcamStatus() const;
-    // The devices to choose from, as last listed: listing them takes a moment, so it is done
-    // in the background (now again, for the next call); only the first call waits for it.
+    // The devices to choose from, as last listed (empty until a list came: webcamsListed),
+    // and a fresh list asked for in the background, for the next call. Never waits: listing
+    // (MFEnumDeviceSources) can block for seconds when Windows' camera stack is busy or
+    // stuck, and froze EZM's window for as long when it was done here (webcam::Listing).
     std::vector<webcam::Device> webcamDevices();
-    // The devices as last listed (without listing them; empty until they were), and a fresh
-    // list asked for in the background (for the next call of either; the first
-    // webcamDevices() still waits for its own unless one arrived).
+    // The devices as last listed, without asking for a fresh list.
     const std::vector<webcam::Device>& listedWebcams() const noexcept { return webcamDevices_; }
-    bool webcamsListed() const noexcept { return webcamListReceived_; }
+    bool webcamsListed() const noexcept { return webcamListing_.received(); }
+    // Lists the devices on a thread of its own (unless one is at it, or just did); the list
+    // is taken over on the message thread when it comes.
     void listWebcamsInBackground();
     WebcamCapture& webcamCapture() noexcept { return *webcam_; }
     const WebcamCapture& webcamCapture() const noexcept { return *webcam_; }
@@ -401,9 +403,8 @@ private:
     std::unique_ptr<WebcamCapture> webcam_;
     juce::String webcamStarted_; // (empty: not started)
     juce::uint64 webcamSerial_ = 0;
-    std::vector<webcam::Device> webcamDevices_;
-    bool webcamDevicesListed_ = false, webcamListing_ = false;
-    bool webcamListReceived_ = false; // webcamDevices_ holds a list (not just asked for)
+    std::vector<webcam::Device> webcamDevices_; // as last listed
+    webcam::Listing webcamListing_;
 
     // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
     // and those still on the track); and the frame with the overlay and the band drawn over it.

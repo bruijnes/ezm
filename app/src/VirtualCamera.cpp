@@ -45,6 +45,8 @@ constexpr juce::uint32 kVideoFrameTimeoutMs = 1500;
 // fade went to the fallback meanwhile; a webcam can take a second or two to open) still
 // fades in.
 constexpr juce::uint32 kLateFirstFrameMs = 5000;
+// The webcams are listed again (in the background) at most this often (webcam::Listing).
+constexpr juce::uint32 kWebcamRelistMs = 2000;
 
 // The away detector's clock.
 std::int64_t steadyMs()
@@ -452,6 +454,9 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings)
     image_.start = away_.start = overlay_.start = std::chrono::steady_clock::now();
     rebuildFrame();
     updateBrowserServer();
+    // So that the Camera menu has the webcams when it is first opened (with the camera off,
+    // the camera stack is left alone: the menu lists them when it is opened).
+    if (enabled_) listWebcamsInBackground();
     // The camera normally exists already (system lifetime); starting it again is harmless
     // and brings it back if it was removed elsewhere (Settings > Cameras).
     if (enabled_ && VirtualCamera::installation() != VirtualCamera::Installation::NotInstalled)
@@ -709,10 +714,7 @@ bool CameraOutput::useSpec(const camprofile::SourceSpec& before, bool fade)
         showingVideo_ = false;
         videoFrame_ = {};
     }
-    if (s.kind == Source::Webcam && !webcamDevicesListed_) { // listed in the background, for the menu
-        webcamDevicesListed_ = true;
-        listWebcamsInBackground();
-    }
+    if (s.kind == Source::Webcam) listWebcamsInBackground(); // (for the menu)
     shownChanged(); // (the image, or the idle frame for the webcam)
     timerCallback(); // switch to the new source's frames now (and start or release the webcam)
     return true;
@@ -940,27 +942,19 @@ void CameraOutput::setWebcamFormat(const juce::String& format)
 
 std::vector<webcam::Device> CameraOutput::webcamDevices()
 {
-    if (!webcamDevicesListed_ && !webcamListReceived_) {
-        webcamDevices_ = WebcamCapture::devices();
-        webcamDevicesListed_ = webcamListReceived_ = true;
-    } else {
-        listWebcamsInBackground();
-    }
+    listWebcamsInBackground();
     return webcamDevices_;
 }
 
 void CameraOutput::listWebcamsInBackground()
 {
-    if (webcamListing_) return;
-    webcamListing_ = true;
-    juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this)] {
+    const auto now = juce::Time::getMillisecondCounter();
+    if (!webcamListing_.due(now, kWebcamRelistMs)) return;
+    const auto request = webcamListing_.asked(now);
+    juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this), request] {
         auto devices = std::make_shared<std::vector<webcam::Device>>(WebcamCapture::devices());
-        juce::MessageManager::callAsync([weak, devices] {
-            if (auto* self = weak.get()) {
-                self->webcamDevices_ = std::move(*devices);
-                self->webcamListing_ = false;
-                self->webcamListReceived_ = true;
-            }
+        juce::MessageManager::callAsync([weak, devices, request] {
+            if (auto* self = weak.get(); self != nullptr && self->webcamListing_.arrived(request)) self->webcamDevices_ = std::move(*devices);
         });
     });
 }

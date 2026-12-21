@@ -351,3 +351,42 @@ TEST_CASE("webcam: converting a frame is fast enough for 30 fps")
 #endif
     }
 }
+
+TEST_CASE("webcam: the devices are listed in the background, one listing at a time, not again right away")
+{
+    webcam::Listing listing;
+    CHECK(!listing.received());
+    CHECK(!listing.inFlight());
+    CHECK(listing.due(1000, 2000)); // never asked: now
+    const auto first = listing.asked(1000);
+    CHECK(listing.inFlight());
+    CHECK(!listing.received());       // (the menu says "listing..." meanwhile)
+    CHECK(!listing.due(1500, 2000));  // one at a time
+    CHECK(!listing.due(10000, 2000)); // however long Windows takes...
+    CHECK(listing.due(31000, 2000));  // ...within reason: one that never answers does not block the rest
+    CHECK(!listing.due(31000, 2000, 60000));
+    CHECK(listing.arrived(first));
+    CHECK(listing.received());
+    CHECK(!listing.inFlight());
+    CHECK(!listing.due(2999, 2000)); // the menu opened again right away: the list as it came
+    CHECK(listing.due(3000, 2000));
+    const auto second = listing.asked(3000);
+    CHECK(second != first);
+    CHECK(listing.arrived(second));
+    CHECK(listing.received());
+    // A stuck request answered after a newer one was made: its list is stale, the newer
+    // one is still awaited.
+    webcam::Listing stuck;
+    const auto old = stuck.asked(0);
+    const auto fresh = stuck.asked(40000); // (due: stale after 30 s)
+    CHECK(!stuck.arrived(old));
+    CHECK(stuck.inFlight());
+    CHECK(!stuck.received());
+    CHECK(stuck.arrived(fresh));
+    CHECK(stuck.received());
+    // The millisecond counter wraps: still due after the interval.
+    webcam::Listing late;
+    late.arrived(late.asked(0xFFFFFF00u));
+    CHECK(!late.due(0xFFFFFF80u, 2000));
+    CHECK(late.due(0x00000800u, 2000));
+}
