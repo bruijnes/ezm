@@ -50,7 +50,7 @@ struct CaptureSession
     juce::String format;
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr); // the thread has finished
-    std::shared_ptr<CaptureSession> previous;
+    std::vector<std::shared_ptr<CaptureSession>> previous; // stopped ones of the same device
 
     // Its frames: a few images, reused once nobody else refers to them.
     std::vector<juce::Image> pool;
@@ -71,6 +71,14 @@ struct CaptureSession
         CloseHandle(done);
     }
 };
+
+// Stopped, maybe still releasing their device (message thread). Of all captures together:
+// a switch opens a webcam in another capture than the one that just let go of it.
+std::vector<std::shared_ptr<CaptureSession>>& retiredSessions()
+{
+    static std::vector<std::shared_ptr<CaptureSession>> sessions;
+    return sessions;
+}
 #endif
 
 } // namespace
@@ -122,7 +130,6 @@ struct WebcamCapture::Impl
 
 #if JUCE_WINDOWS
     std::shared_ptr<CaptureSession> active;                // the current one (message thread)
-    std::vector<std::shared_ptr<CaptureSession>> retired;  // stopped, maybe still releasing (message thread)
 
     int captureOnce(CaptureSession& session); // the delay before trying again (ms)
     void run(const std::shared_ptr<CaptureSession>& session);
@@ -615,10 +622,14 @@ void WebcamCapture::Impl::run(const std::shared_ptr<CaptureSession>& session)
 {
     // The previous session first lets go of its device (another device or format of the
     // same one may need it free).
-    if (session->previous) {
-        const HANDLE handles[] = { session->stop, session->previous->done };
-        WaitForMultipleObjects(2, handles, FALSE, 5000);
-        session->previous.reset();
+    if (!session->previous.empty()) {
+        const auto deadline = nowMs() + 5000;
+        for (const auto& old : session->previous) {
+            const auto now = nowMs();
+            const HANDLE handles[] = { session->stop, old->done };
+            if (WaitForMultipleObjects(2, handles, FALSE, now < deadline ? deadline - now : 0) == WAIT_OBJECT_0) break;
+        }
+        session->previous.clear();
     }
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
@@ -710,7 +721,7 @@ WebcamCapture::~WebcamCapture()
 #if JUCE_WINDOWS
     // EZM is closing: give the devices a moment to be released properly.
     const auto deadline = nowMs() + 3000;
-    for (const auto& old : impl_->retired) {
+    for (const auto& old : retiredSessions()) {
         const auto now = nowMs();
         WaitForSingleObject(old->done, now < deadline ? deadline - now : 0);
     }
@@ -733,7 +744,8 @@ void WebcamCapture::start(const webcam::Device& device, const juce::String& form
     session->generation = generation;
     session->device = device;
     session->format = format;
-    if (!impl_->retired.empty()) session->previous = impl_->retired.back();
+    for (const auto& old : retiredSessions())
+        if (webcam::sameDevice(old->device, device)) session->previous.push_back(old);
     impl_->active = session;
     std::thread([impl = impl_, session] { impl->run(session); }).detach();
 #else
@@ -746,7 +758,7 @@ void WebcamCapture::stop()
 {
 #if JUCE_WINDOWS
     // Not waited for: the thread releases the device in its own time (CaptureSession).
-    auto& retired = impl_->retired;
+    auto& retired = retiredSessions();
     retired.erase(std::remove_if(retired.begin(), retired.end(),
                                  [](const std::shared_ptr<CaptureSession>& old) { return WaitForSingleObject(old->done, 0) == WAIT_OBJECT_0; }),
                   retired.end());

@@ -207,7 +207,7 @@ public:
     // "Show now" (not saved): the away image regardless of input, to check its look.
     bool awayTest() const noexcept { return awayDetector_.test(); }
     void setAwayTest(bool on);
-    // The away image by hand (the Away button, Ctrl+3; not saved): with any source, until it
+    // The away image by hand (the Away button, Ctrl+0; not saved): with any source, until it
     // is taken off (setManualAway(false), putOnAir, another profile). Fades both ways, as
     // the automatic away does. Only when there is an away image (awayAvailable).
     bool manualAway() const noexcept { return awayDetector_.manual(); }

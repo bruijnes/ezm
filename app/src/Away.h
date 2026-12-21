@@ -12,7 +12,7 @@
 // at the first input. Input is the keyboard and mouse of the session EZM runs in
 // (systemIdleMs) and EZM's control surface (SurfaceLink: Detector::noteActivity).
 // Automatically only with the image source: browser video (a livestream) and the webcam
-// show as they are. By hand (the Away button under the preview, Ctrl+3) with any source:
+// show as they are. By hand (the Away button under the preview, Ctrl+0) with any source:
 // the away image stays until the person takes it off, input or not.
 namespace away {
 
