@@ -34,34 +34,9 @@
 namespace {
 
 constexpr const char* kEnabledKey = "cameraEnabled";
-constexpr const char* kImageKey = "cameraImage";
-constexpr const char* kFitKey = "cameraFit"; // "fill" or "fit"
-constexpr const char* kMirrorKey = "cameraMirror";
-constexpr const char* kSourceKey = "cameraSource"; // "image", "browser" or "webcam"
 constexpr const char* kPairingCodeKey = "browserVideoCode";
 constexpr const char* kBrowserPortKey = "browserVideoPort";
-constexpr const char* kTickerKey = "cameraTicker";
-constexpr const char* kTickerPortalKey = "tickerPortal";
-constexpr const char* kTickerTokenKey = "tickerToken"; // ticker::protectToken: encrypted for this user
-constexpr const char* kTickerSpeedKey = "tickerSpeed"; // "slow", "normal" or "fast"
-constexpr const char* kTickerStandardKey = "tickerStandard"; // shown first in every round
-constexpr const char* kTickerHoursKey = "tickerHours";       // a message shows this long after it was posted (0: no limit)
-constexpr const char* kAwayKey = "cameraAway";
-constexpr const char* kAwayImageKey = "cameraAwayImage";
-constexpr const char* kAwayMinutesKey = "cameraAwayMinutes";
-constexpr const char* kOverlayKey = "cameraOverlay";
-constexpr const char* kOverlayImageKey = "cameraOverlayImage";
-constexpr const char* kOverlayFitKey = "cameraOverlayFit";               // "fit" or "fill"
-constexpr const char* kOverlayColourKey = "cameraOverlayColour";         // "00ff00"
-constexpr const char* kOverlaySimilarityKey = "cameraOverlaySimilarity"; // 0..1, as overlay::KeySettings
-constexpr const char* kOverlaySmoothnessKey = "cameraOverlaySmoothness";
-constexpr const char* kOverlaySpillKey = "cameraOverlaySpill";
-constexpr const char* kOverlayOpacityKey = "cameraOverlayOpacity";
-constexpr const char* kOverlayKeyedKey = "cameraOverlayKeyed"; // false: the image's own transparency only
-constexpr const char* kWebcamLinkKey = "cameraWebcamLink";     // the device's symbolic link
-constexpr const char* kWebcamNameKey = "cameraWebcamName";     // its name (found by it on another USB port)
-constexpr const char* kWebcamFormatKey = "cameraWebcamFormat"; // webcam::describe (empty: Auto)
-constexpr const char* kTransitionKey = "cameraTransition";     // a source switch's fade, in ms (0: cut)
+constexpr const char* kShowingKey = "cameraShowing"; // the source showing: 0 primary, 1 secondary
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second. The
 // webcam: the idle frame.
@@ -70,18 +45,6 @@ constexpr juce::uint32 kVideoFrameTimeoutMs = 1500;
 // fade went to the fallback meanwhile; a webcam can take a second or two to open) still
 // fades in.
 constexpr juce::uint32 kLateFirstFrameMs = 5000;
-
-VirtualCamera::Source sourceFromName(const juce::String& name)
-{
-    using VirtualCamera::Source;
-    return name == "browser" ? Source::Browser : name == "webcam" ? Source::Webcam : Source::Image;
-}
-
-const char* sourceName(VirtualCamera::Source source)
-{
-    using VirtualCamera::Source;
-    return source == Source::Browser ? "browser" : source == Source::Webcam ? "webcam" : "image";
-}
 
 // The away detector's clock.
 std::int64_t steadyMs()
@@ -470,13 +433,7 @@ struct CameraOutput::Section
 CameraOutput::CameraOutput(juce::PropertiesFile& settings)
     : settings_(settings), browser_(std::make_unique<BrowserVideoServer>()), webcam_(std::make_unique<WebcamCapture>())
 {
-    sourceKind_ = sourceFromName(settings_.getValue(kSourceKey, "image"));
-    webcamDevice_ = { settings_.getValue(kWebcamNameKey), settings_.getValue(kWebcamLinkKey) };
-    webcamFormat_ = settings_.getValue(kWebcamFormatKey);
-    if (sourceKind_ == VirtualCamera::Source::Webcam) { // listed in the background, for the menu
-        webcamDevicesListed_ = true;
-        listWebcamsInBackground();
-    }
+    shownSlot_ = settings_.getIntValue(kShowingKey, 0) == 1 ? 1 : 0; // (applyProfile keeps it at start-up)
     pairingCode_ = settings_.getValue(kPairingCodeKey);
     if (ezm::browservideo::normalizeCode(pairingCode_.toStdString()).size() != ezm::browservideo::kCodeLength) {
         pairingCode_ = freshPairingCode();
@@ -489,52 +446,10 @@ CameraOutput::CameraOutput(juce::PropertiesFile& settings)
     browserPort_ = settings_.getIntValue(kBrowserPortKey, ezm::browservideo::kDefaultPort);
     if (browserPort_ < 1024 || browserPort_ > 65535) browserPort_ = ezm::browservideo::kDefaultPort;
     enabled_ = settings_.getBoolValue(kEnabledKey, false);
-    fit_ = settings_.getValue(kFitKey, "fill") == "fit" ? VirtualCamera::Fit::Fit : VirtualCamera::Fit::Fill;
-    mirror_ = settings_.getBoolValue(kMirrorKey, false);
-    transitionMs_ = transition::sanitize(settings_.getIntValue(kTransitionKey, transition::kDefaultMs));
-    tickerOn_ = settings_.getBoolValue(kTickerKey, false);
-    tickerPortal_ = settings_.getValue(kTickerPortalKey, ticker::kDefaultPortal);
-    tickerToken_ = ticker::unprotectToken(settings_.getValue(kTickerTokenKey));
-    tickerSpeed_ = ticker::speedFromName(settings_.getValue(kTickerSpeedKey, "normal"));
-    tickerStandard_ = settings_.getValue(kTickerStandardKey);
-    tickerHours_ = juce::jmax(0, settings_.getIntValue(kTickerHoursKey, ticker::kDefaultMaxAgeHours));
+    // The rest is the active profile's (applyProfile, right after).
+    overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
     configureTicker();
-    image_.start = std::chrono::steady_clock::now();
-    if (const auto path = settings_.getValue(kImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
-        image_.file = juce::File(path);
-        image_.source = loadImage(image_.file);
-    }
-    // Away: the image is loaded once, here and when chosen (switching only picks the frame).
-    const auto now = steadyMs();
-    awayDetector_.setEnabled(settings_.getBoolValue(kAwayKey, false), now);
-    awayDetector_.setTimeoutMinutes(settings_.getIntValue(kAwayMinutesKey, away::kDefaultMinutes), now);
-    awayDetector_.setImageSource(sourceKind_ == VirtualCamera::Source::Image, now);
-    if (const auto path = settings_.getValue(kAwayImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
-        away_.file = juce::File(path);
-        away_.source = loadImage(away_.file);
-    }
-    // Overlay: the key as saved (out-of-range values clamped), and the graphic.
-    overlayOn_ = settings_.getBoolValue(kOverlayKey, false);
-    overlayFit_ = settings_.getValue(kOverlayFitKey, "fit") == "fill" ? VirtualCamera::Fit::Fill : VirtualCamera::Fit::Fit;
-    {
-        overlay::KeySettings key;
-        const auto value = [this](const char* name, float fallback) {
-            return juce::jlimit(0.0f, 1.0f, static_cast<float>(settings_.getDoubleValue(name, fallback)));
-        };
-        key.keyed = settings_.getBoolValue(kOverlayKeyedKey, true);
-        key.colour = overlay::colourFromString(settings_.getValue(kOverlayColourKey, overlay::colourToString(key.colour)));
-        key.similarity = value(kOverlaySimilarityKey, key.similarity);
-        key.smoothness = value(kOverlaySmoothnessKey, key.smoothness);
-        key.spill = value(kOverlaySpillKey, key.spill);
-        key.opacity = value(kOverlayOpacityKey, key.opacity);
-        overlayKey_ = key;
-        overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
-    }
-    overlay_.start = std::chrono::steady_clock::now();
-    if (const auto path = settings_.getValue(kOverlayImageKey); path.isNotEmpty() && juce::File::isAbsolutePath(path)) {
-        overlay_.file = juce::File(path);
-        overlay_.source = loadImage(overlay_.file);
-    }
+    image_.start = away_.start = overlay_.start = std::chrono::steady_clock::now();
     rebuildFrame();
     updateBrowserServer();
     // The camera normally exists already (system lifetime); starting it again is harmless
@@ -648,34 +563,205 @@ juce::Image CameraOutput::loadImage(const juce::File& file)
     return image;
 }
 
+juce::Image CameraOutput::sourceImage(const juce::File& file)
+{
+    if (file == juce::File()) return {};
+    // The last few read, so that switching between two images (or back) reads no file.
+    const auto modified = file.getLastModificationTime();
+    for (const auto& entry : imageCache_)
+        if (entry.file == file && entry.modified == modified) return entry.image;
+    auto image = loadImage(file);
+    if (image.isValid()) {
+        imageCache_.insert(imageCache_.begin(), { file, modified, image });
+        if (imageCache_.size() > kImageCacheSize) imageCache_.pop_back();
+    }
+    return image;
+}
+
+void CameraOutput::setPictureFile(Picture& picture, const juce::File& file)
+{
+    picture.file = file;
+    picture.source = sourceImage(file); // (null when it cannot be read: nothing shows, the file is kept)
+    picture.start = std::chrono::steady_clock::now(); // a new image plays from its start
+}
+
+void CameraOutput::profileChanged()
+{
+    if (!applying_ && onProfileChanged) onProfileChanged();
+}
+
+camprofile::Profile CameraOutput::profile() const
+{
+    camprofile::Profile p;
+    p.primary = slots_[0];
+    p.hasSecondary = hasSecondary_;
+    p.secondary = slots_[1];
+    p.fit = fit_;
+    p.mirror = mirror_;
+    p.transitionMs = transitionMs_;
+    p.awayOn = awayDetector_.enabled();
+    p.awayImage = away_.file;
+    p.awayMinutes = awayDetector_.timeoutMinutes();
+    p.overlayOn = overlayOn_;
+    p.overlayImage = overlay_.file;
+    p.overlayFit = overlayFit_;
+    p.overlayKey = overlayKey_;
+    p.tickerOn = tickerOn_;
+    p.tickerPortal = tickerPortal_;
+    p.tickerToken = tickerToken_;
+    p.tickerStandard = tickerStandard_;
+    p.tickerSpeed = tickerSpeed_;
+    p.tickerHours = tickerHours_;
+    return p;
+}
+
+void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
+{
+    const juce::ScopedValueSetter<bool> applying(applying_, true);
+    // The fade first, from the picture as it is, by the new profile's time.
+    transitionMs_ = transition::sanitize(p.transitionMs);
+    if (fade) beginFade();
+    else endFade();
+    const auto now = steadyMs();
+    const auto before = spec();
+
+    const bool rerender = p.fit != fit_ || p.mirror != mirror_;
+    fit_ = p.fit;
+    mirror_ = p.mirror;
+    if (rerender) {
+        browser_->setRender(fit_, mirror_); // from the next browser or webcam frame on
+        webcam_->setRender(fit_, mirror_);
+    }
+
+    // Away.
+    const bool awayWas = awayDetector_.enabled();
+    awayDetector_.setEnabled(p.awayOn, now);
+    awayDetector_.setTimeoutMinutes(p.awayMinutes, now);
+    const bool awayFile = p.awayImage != away_.file;
+    if (awayFile) setPictureFile(away_, p.awayImage);
+    if (awayFile || rerender || awayWas != p.awayOn) renderPicture(away_);
+
+    // Overlay: switches at once (it is drawn over the fade).
+    const bool overlayWas = overlayOn_;
+    const auto overlayFitWas = overlayFit_;
+    overlayOn_ = p.overlayOn;
+    overlayFit_ = p.overlayFit;
+    const bool keyChanged = !camprofile::sameKey(p.overlayKey, overlayKey_);
+    if (keyChanged) {
+        overlayKey_ = p.overlayKey;
+        overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
+    }
+    const bool overlayFile = p.overlayImage != overlay_.file;
+    if (overlayFile) setPictureFile(overlay_, p.overlayImage);
+    if (overlayFile || rerender || overlayWas != overlayOn_ || overlayFitWas != overlayFit_) renderPicture(overlay_); // (keys it)
+    else if (keyChanged) rekeyOverlay();
+    if (overlayWas != overlayOn_) shownChanged();
+
+    // Ticker: the feed asks the new portal (in the background) when it or the token changed.
+    tickerOn_ = p.tickerOn;
+    tickerPortal_ = p.tickerPortal.trim().isEmpty() ? juce::String(ticker::kDefaultPortal) : p.tickerPortal.trim();
+    tickerToken_ = p.tickerToken;
+    tickerStandard_ = p.tickerStandard.trim();
+    tickerSpeed_ = p.tickerSpeed;
+    tickerHours_ = juce::jmax(0, p.tickerHours);
+    configureTicker();
+    if (!tickerOn_) hideTicker();
+
+    // The sources: the new profile's primary shows (at start-up: the one that showed).
+    slots_[0] = p.primary;
+    slots_[1] = p.secondary;
+    hasSecondary_ = p.hasSecondary;
+    if (fade || !hasSecondary_) shownSlot_ = 0;
+    settings_.setValue(kShowingKey, shownSlot_);
+    if (rerender && spec().image == image_.file) renderPicture(image_); // (else useSpec renders the new one)
+    if (useSpec(before, false)) return; // (it showed the new source)
+    updateAway(false);
+    shownChanged();
+    timerCallback();
+}
+
+bool CameraOutput::useSpec(const camprofile::SourceSpec& before, bool fade)
+{
+    // What the source shown now needs, after a switch to it (or a change of it): its image
+    // (the browser's fallback too), and its video. Fades when the picture changes.
+    using VirtualCamera::Source;
+    const auto& s = spec();
+    const bool imageChanged = s.image != image_.file || (s.image != juce::File() && !image_.source.isValid());
+    const bool sameVideo = s.kind == before.kind
+                           && (s.kind == Source::Browser
+                               || (s.kind == Source::Webcam && s.webcam.link == before.webcam.link && s.webcam.name == before.webcam.name));
+    if (s.kind == sourceKind_ && !imageChanged && (sameVideo || s.kind == Source::Image)) {
+        updateWebcam(); // (only its format changed, if anything)
+        return false;
+    }
+    if (fade) beginFade(); // from the picture as it is, before anything changes
+    fadeLateUntil_ = 0;
+    if (fade_.active() && s.kind != Source::Image && !(sameVideo && showingVideo_))
+        fadeLateUntil_ = juce::jmax(1u, juce::Time::getMillisecondCounter() + kLateFirstFrameMs);
+    sourceKind_ = s.kind;
+    if (imageChanged) {
+        setPictureFile(image_, s.image);
+        renderPicture(image_);
+    }
+    awayDetector_.setImageSource(s.kind == Source::Image, steadyMs()); // never over video
+    updateAway(false);
+    if (showingVideo_ && !sameVideo) { // the other source's frame goes now
+        showingVideo_ = false;
+        videoFrame_ = {};
+    }
+    if (s.kind == Source::Webcam && !webcamDevicesListed_) { // listed in the background, for the menu
+        webcamDevicesListed_ = true;
+        listWebcamsInBackground();
+    }
+    shownChanged(); // (the image, or the idle frame for the webcam)
+    timerCallback(); // switch to the new source's frames now (and start or release the webcam)
+    return true;
+}
+
+void CameraOutput::showSlot(int slot)
+{
+    if (slot != 0 && slot != 1) return;
+    if (slot == shownSlot_ || (slot == 1 && !hasSecondary_)) return;
+    const auto before = spec();
+    shownSlot_ = slot;
+    settings_.setValue(kShowingKey, slot);
+    settings_.saveIfNeeded();
+    useSpec(before, true);
+}
+
+juce::String CameraOutput::setSlot(int slot, const camprofile::SourceSpec& newSpec)
+{
+    if (slot != 0 && slot != 1) return {};
+    if (newSpec.image != juce::File() && newSpec.image != slots_[slot].image && !sourceImage(newSpec.image).isValid())
+        return "Could not read " + newSpec.image.getFileName() + " as an image.";
+    const auto before = spec();
+    slots_[slot] = newSpec;
+    if (slot == 1) hasSecondary_ = true;
+    profileChanged();
+    if (slot == shownSlot_) useSpec(before, true);
+    return {};
+}
+
+void CameraOutput::clearSecondary()
+{
+    if (!hasSecondary_) return;
+    if (shownSlot_ == 1) showSlot(0);
+    hasSecondary_ = false;
+    profileChanged();
+}
+
 juce::String CameraOutput::setImage(const juce::File& file)
 {
-    juce::Image image;
-    if (file != juce::File()) {
-        image = loadImage(file);
-        if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
-    }
-    image_.file = file;
-    image_.source = image;
-    image_.start = std::chrono::steady_clock::now(); // a new image plays from its start
-    settings_.setValue(kImageKey, file.getFullPathName());
-    settings_.saveIfNeeded();
-    renderPicture(image_);
-    return {};
+    auto s = spec();
+    s.image = file;
+    return setSlot(shownSlot_, s);
 }
 
 juce::String CameraOutput::setAwayImage(const juce::File& file)
 {
-    juce::Image image;
-    if (file != juce::File()) {
-        image = loadImage(file);
-        if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
-    }
-    away_.file = file;
-    away_.source = image;
-    away_.start = std::chrono::steady_clock::now();
-    settings_.setValue(kAwayImageKey, file.getFullPathName());
-    settings_.saveIfNeeded();
+    if (file != juce::File() && !sourceImage(file).isValid()) return "Could not read " + file.getFileName() + " as an image.";
+    setPictureFile(away_, file);
+    profileChanged();
     renderPicture(away_);
     updateAway(false); // none any more: the image again (or now one to show)
     return {};
@@ -686,8 +772,7 @@ void CameraOutput::setAwayOn(bool on)
     if (on == awayDetector_.enabled()) return;
     const bool wanted = awayDetector_.enabled() || awayDetector_.test();
     awayDetector_.setEnabled(on, steadyMs());
-    settings_.setValue(kAwayKey, on);
-    settings_.saveIfNeeded();
+    profileChanged();
     if (wanted != (on || awayDetector_.test())) renderPicture(away_); // a GIF's frames are kept only while they can show
     updateAway(true);
 }
@@ -695,8 +780,7 @@ void CameraOutput::setAwayOn(bool on)
 void CameraOutput::setAwayMinutes(int minutes)
 {
     awayDetector_.setTimeoutMinutes(minutes, steadyMs());
-    settings_.setValue(kAwayMinutesKey, awayDetector_.timeoutMinutes());
-    settings_.saveIfNeeded();
+    profileChanged();
     updateAway(true);
 }
 
@@ -713,8 +797,7 @@ void CameraOutput::setOverlayOn(bool on)
 {
     if (on == overlayOn_) return;
     overlayOn_ = on;
-    settings_.setValue(kOverlayKey, on);
-    settings_.saveIfNeeded();
+    profileChanged();
     renderPicture(overlay_); // a GIF's frames are kept only while it shows
     shownChanged();
     updateBrowserServer(); // the timer's rate
@@ -722,40 +805,27 @@ void CameraOutput::setOverlayOn(bool on)
 
 juce::String CameraOutput::setOverlayImage(const juce::File& file)
 {
-    juce::Image image;
-    if (file != juce::File()) {
-        image = loadImage(file);
-        if (!image.isValid()) return "Could not read " + file.getFileName() + " as an image.";
-    }
-    overlay_.file = file;
-    overlay_.source = image;
-    overlay_.start = std::chrono::steady_clock::now();
-    settings_.setValue(kOverlayImageKey, file.getFullPathName());
-    settings_.saveIfNeeded();
+    if (file != juce::File() && !sourceImage(file).isValid()) return "Could not read " + file.getFileName() + " as an image.";
+    setPictureFile(overlay_, file);
+    profileChanged();
     renderPicture(overlay_);
     return {};
 }
 
 void CameraOutput::setOverlayKey(const overlay::KeySettings& key, bool save)
 {
+    juce::ignoreUnused(save); // (the profile is written a second after the last change anyway)
     overlayKey_ = key;
     overlayKeyer_ = std::make_shared<const overlay::Keyer>(overlayKey_);
     rekeyOverlay();
-    settings_.setValue(kOverlayKeyedKey, key.keyed);
-    settings_.setValue(kOverlayColourKey, overlay::colourToString(key.colour));
-    settings_.setValue(kOverlaySimilarityKey, key.similarity);
-    settings_.setValue(kOverlaySmoothnessKey, key.smoothness);
-    settings_.setValue(kOverlaySpillKey, key.spill);
-    settings_.setValue(kOverlayOpacityKey, key.opacity);
-    if (save) settings_.saveIfNeeded(); // (otherwise the settings file saves itself a few seconds later)
+    profileChanged();
 }
 
 void CameraOutput::setOverlayFit(VirtualCamera::Fit fit)
 {
     if (fit == overlayFit_) return;
     overlayFit_ = fit;
-    settings_.setValue(kOverlayFitKey, fit == VirtualCamera::Fit::Fill ? "fill" : "fit");
-    settings_.saveIfNeeded();
+    profileChanged();
     renderPicture(overlay_);
 }
 
@@ -827,8 +897,7 @@ void CameraOutput::setFit(VirtualCamera::Fit fit)
 {
     if (fit == fit_) return;
     fit_ = fit;
-    settings_.setValue(kFitKey, fit == VirtualCamera::Fit::Fit ? "fit" : "fill");
-    settings_.saveIfNeeded();
+    profileChanged();
     rebuildFrame();
 }
 
@@ -836,55 +905,37 @@ void CameraOutput::setMirror(bool mirror)
 {
     if (mirror == mirror_) return;
     mirror_ = mirror;
-    settings_.setValue(kMirrorKey, mirror);
-    settings_.saveIfNeeded();
+    profileChanged();
     rebuildFrame();
 }
 
 void CameraOutput::setTransitionMs(int ms)
 {
     transitionMs_ = transition::sanitize(ms);
-    settings_.setValue(kTransitionKey, transitionMs_);
-    settings_.saveIfNeeded();
+    profileChanged();
 }
 
 void CameraOutput::setSource(VirtualCamera::Source source)
 {
-    if (source == sourceKind_) return;
-    beginFade(); // from the picture as it is, before anything changes
-    fadeLateUntil_ = 0;
-    if (fade_.active() && source != VirtualCamera::Source::Image)
-        fadeLateUntil_ = juce::jmax(1u, juce::Time::getMillisecondCounter() + kLateFirstFrameMs);
-    sourceKind_ = source;
-    settings_.setValue(kSourceKey, sourceName(source));
-    settings_.saveIfNeeded();
-    awayDetector_.setImageSource(source == VirtualCamera::Source::Image, steadyMs()); // never over video
-    updateAway(false);
-    if (showingVideo_) { // the other source's frame goes now
-        showingVideo_ = false;
-        videoFrame_ = {};
-    }
-    shownChanged(); // (the image, or the idle frame for the webcam)
-    timerCallback(); // switch to the new source's frames now (and start or release the webcam)
+    auto s = spec();
+    s.kind = source;
+    setSlot(shownSlot_, s);
 }
 
 void CameraOutput::setWebcam(const webcam::Device& device)
 {
-    webcamDevice_ = device;
-    settings_.setValue(kWebcamNameKey, device.name);
-    settings_.setValue(kWebcamLinkKey, device.link);
-    settings_.saveIfNeeded();
-    if (sourceKind_ == VirtualCamera::Source::Webcam) updateWebcam(); // another device: opened afresh
-    else setSource(VirtualCamera::Source::Webcam);
+    auto s = spec();
+    s.kind = VirtualCamera::Source::Webcam;
+    s.webcam = device;
+    setSlot(shownSlot_, s);
 }
 
 void CameraOutput::setWebcamFormat(const juce::String& format)
 {
-    if (format == webcamFormat_) return;
-    webcamFormat_ = format;
-    settings_.setValue(kWebcamFormatKey, format);
-    settings_.saveIfNeeded();
-    updateWebcam();
+    if (format == spec().webcamFormat) return;
+    auto s = spec();
+    s.webcamFormat = format;
+    setSlot(shownSlot_, s); // (the same device: opened again in that format, no fade)
 }
 
 std::vector<webcam::Device> CameraOutput::webcamDevices()
@@ -916,15 +967,16 @@ void CameraOutput::listWebcamsInBackground()
 
 juce::String CameraOutput::webcamStatus() const
 {
-    if (webcamDevice_.name.isEmpty() && webcamDevice_.link.isEmpty()) return "no webcam chosen";
+    if (spec().webcam.name.isEmpty() && spec().webcam.link.isEmpty()) return "no webcam chosen";
     return webcam_->describe();
 }
 
 void CameraOutput::updateWebcam()
 {
     // Captured only while it can show: the device is released otherwise.
-    const bool wanted = enabled_ && sourceKind_ == VirtualCamera::Source::Webcam
-                        && (webcamDevice_.link.isNotEmpty() || webcamDevice_.name.isNotEmpty());
+    const auto& device = spec().webcam;
+    const auto& format = spec().webcamFormat;
+    const bool wanted = enabled_ && sourceKind_ == VirtualCamera::Source::Webcam && (device.link.isNotEmpty() || device.name.isNotEmpty());
     if (!wanted) {
         if (webcamStarted_.isNotEmpty()) {
             webcam_->stop();
@@ -932,10 +984,10 @@ void CameraOutput::updateWebcam()
         }
         return;
     }
-    const auto key = webcamDevice_.link + "\n" + webcamDevice_.name + "\n" + webcamFormat_;
+    const auto key = device.link + "\n" + device.name + "\n" + format;
     if (key == webcamStarted_) return;
     webcam_->setRender(fit_, mirror_);
-    webcam_->start(webcamDevice_, webcamFormat_);
+    webcam_->start(device, format);
     webcamStarted_ = key;
 }
 
@@ -958,8 +1010,7 @@ void CameraOutput::setTicker(bool on)
 {
     if (on == tickerOn_) return;
     tickerOn_ = on;
-    settings_.setValue(kTickerKey, on);
-    settings_.saveIfNeeded();
+    profileChanged();
     configureTicker();
     if (!on) {
         hideTicker();
@@ -971,44 +1022,36 @@ void CameraOutput::setTicker(bool on)
 void CameraOutput::setTickerPortal(const juce::String& portal, const juce::String& newToken)
 {
     tickerPortal_ = portal.trim().isEmpty() ? juce::String(ticker::kDefaultPortal) : portal.trim();
-    settings_.setValue(kTickerPortalKey, tickerPortal_);
-    if (newToken.trim().isNotEmpty()) {
-        tickerToken_ = newToken.trim();
-        settings_.setValue(kTickerTokenKey, ticker::protectToken(tickerToken_));
-    }
-    settings_.saveIfNeeded();
+    if (newToken.trim().isNotEmpty()) tickerToken_ = newToken.trim(); // (kept encrypted, camprofile::Store)
+    profileChanged();
     configureTicker();
 }
 
 void CameraOutput::forgetTickerToken()
 {
     tickerToken_.clear();
-    settings_.removeValue(kTickerTokenKey);
-    settings_.saveIfNeeded();
+    profileChanged();
     configureTicker();
 }
 
 void CameraOutput::setTickerHours(int hours)
 {
     tickerHours_ = juce::jmax(0, hours);
-    settings_.setValue(kTickerHoursKey, tickerHours_);
-    settings_.saveIfNeeded();
+    profileChanged();
     tickerLastCheck_ = 0; // in the next round
 }
 
 void CameraOutput::setTickerSpeed(ticker::Speed speed)
 {
     tickerSpeed_ = speed;
-    settings_.setValue(kTickerSpeedKey, ticker::speedName(speed));
-    settings_.saveIfNeeded();
+    profileChanged();
 }
 
 void CameraOutput::setTickerStandard(const juce::String& text)
 {
     if (text.trim() == tickerStandard_) return;
     tickerStandard_ = text.trim();
-    settings_.setValue(kTickerStandardKey, tickerStandard_);
-    settings_.saveIfNeeded();
+    profileChanged();
     tickerLastCheck_ = 0; // in the next round
 }
 

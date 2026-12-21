@@ -14,7 +14,8 @@ class CameraOutput;
 class AwaySettings final : public juce::Component, private juce::Timer
 {
 public:
-    explicit AwaySettings(CameraOutput& camera);
+    // embedded: a page of Profile settings (ProfileSettings.h), without a Close button of its own.
+    explicit AwaySettings(CameraOutput& camera, bool embedded = false);
     ~AwaySettings() override;
 
     void paint(juce::Graphics&) override;

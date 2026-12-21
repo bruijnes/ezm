@@ -6,6 +6,7 @@
 #include "LevelMeter.h"
 #include "AwaySettings.h"
 #include "OverlaySettings.h"
+#include "ProfileSettings.h"
 #include "TickerSettings.h"
 #include "WebcamCapture.h"
 
@@ -911,6 +912,15 @@ private:
 MainComponent::MainComponent()
     : preview_([this] { return previewState(camera_); }), cameraSwitch_([this] { return cameraFacts(); })
 {
+    // EZM Camera's settings: the active profile's (the camera settings of an older version
+    // become the "Default" profile the first time). What cannot be read is told once.
+    const auto profileWarnings = profiles_.load();
+    camera_.applyProfile(profiles_.active(), false);
+    camera_.onProfileChanged = [this] { profiles_.changed(camera_.profile()); };
+    if (!profileWarnings.isEmpty())
+        juce::MessageManager::callAsync([text = profileWarnings.joinIntoString("\n\n")] {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Camera profiles", text);
+        });
     title_.setText("EZM", juce::dontSendNotification);
     title_.setFont(juce::FontOptions(22.0f, juce::Font::bold));
     title_.setColour(juce::Label::textColourId, kAccent);
@@ -950,7 +960,12 @@ MainComponent::MainComponent()
     preview_.onClose = [this] { setPreviewShown(false); };
     addChildComponent(preview_);
     preview_.setVisible(host_.settings().getBoolValue(kPreviewKey, true));
-    cameraSwitch_.onSource = [this](VirtualCamera::Source source) { switchCameraSource(source, true); };
+    cameraSwitch_.onSlot = [this](int slot) { switchCameraSlot(slot, true); };
+    cameraSwitch_.onSlotMenu = [this](int slot) { showSlotMenu(slot); };
+    cameraSwitch_.onProfile = [this](int index) { switchProfile(index); };
+    cameraSwitch_.onProfileMenu = [this] {
+        profilesMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraSwitch_.profileMenuButton()));
+    };
     cameraSwitch_.onOverlay = [this] { camera_.setOverlayOn(!camera_.overlayOn()); };
     cameraSwitch_.onTicker = [this] { camera_.setTicker(!camera_.ticker()); };
     addChildComponent(cameraSwitch_);
@@ -1219,6 +1234,11 @@ void MainComponent::timerCallback()
     for (auto& s : strips_) s->syncFromState();
     for (auto& o : outputs_) o->syncFromState();
     updateStatus();
+    // A camera profile that could not be written: told once (each write tries again).
+    if (const auto& error = profiles_.lastWriteError(); error.isNotEmpty() && error != profileWriteError_) {
+        profileWriteError_ = error;
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Camera profiles", error);
+    }
 }
 
 void MainComponent::updateStatus()
@@ -1359,70 +1379,151 @@ void MainComponent::showAudioMenu()
 camswitch::Facts MainComponent::cameraFacts()
 {
     using VirtualCamera::Source;
-    camswitch::Facts f;
-    f.cameraOn = camera_.enabled();
-    f.source = camera_.source();
-    f.hasImage = camera_.hasImageFrame();
+    auto f = camswitch::factsFor(camera_.profile(), camera_.shownSlot(), camera_.enabled());
     f.browserConnected = camera_.browserConnected();
     f.browserVideo = camera_.browserSending();
-    const auto& chosen = camera_.webcamDevice();
-    f.webcamChosen = chosen.name.isNotEmpty() || chosen.link.isNotEmpty();
-    f.webcamName = chosen.name;
-    if (f.webcamChosen) {
-        if (f.source == Source::Webcam && f.cameraOn) { // being captured: as the capture says
+    bool listWebcams = false;
+    for (int i = 0; i < 2; ++i) {
+        auto& s = f.slots[static_cast<std::size_t>(i)];
+        const auto& spec = camera_.slot(i);
+        if (!s.present) continue;
+        // The one showing: as read; the other: whether its file is there.
+        if (i == f.shown) s.hasImage = s.hasImage && camera_.hasImageFrame();
+        else s.hasImage = s.hasImage && spec.image.existsAsFile();
+        if (s.kind != Source::Webcam || !s.webcamChosen) continue;
+        if (i == f.shown && f.cameraOn) { // being captured: as the capture says
             using State = WebcamCapture::State;
             const auto status = camera_.webcamCapture().status();
-            f.webcamMissing = status.state == State::Disconnected;
+            s.webcamMissing = status.state == State::Disconnected;
             if (status.state == State::Busy || status.state == State::Blocked || status.state == State::Failed)
-                f.webcamProblem = status.message.isNotEmpty() ? status.message : camera_.webcamStatus();
+                s.webcamProblem = status.message.isNotEmpty() ? status.message : camera_.webcamStatus();
         } else {
             // In Windows' list? Listed again in the background now and then while this shows.
-            if (const auto now = juce::Time::getMillisecondCounter(); webcamsListedAt_ == 0 || now - webcamsListedAt_ >= 30000) {
-                webcamsListedAt_ = now == 0 ? 1 : now;
-                camera_.listWebcamsInBackground();
-            }
-            f.webcamMissing = camera_.webcamsListed() && webcam::find(camera_.listedWebcams(), chosen.link, chosen.name) < 0;
+            listWebcams = true;
+            s.webcamMissing = camera_.webcamsListed() && webcam::find(camera_.listedWebcams(), spec.webcam.link, spec.webcam.name) < 0;
         }
     }
-    f.overlayOn = camera_.overlayOn();
-    f.hasOverlay = camera_.overlayImage() != juce::File();
-    f.tickerOn = camera_.ticker();
+    if (const auto now = juce::Time::getMillisecondCounter(); listWebcams && (webcamsListedAt_ == 0 || now - webcamsListedAt_ >= 30000)) {
+        webcamsListedAt_ = now == 0 ? 1 : now;
+        camera_.listWebcamsInBackground();
+    }
+    for (const auto& p : profiles_.profiles()) f.profiles.add(p.name);
+    f.activeProfile = profiles_.activeIndex();
     return f;
 }
 
-void MainComponent::switchCameraSource(VirtualCamera::Source source, bool mouse)
+void MainComponent::cameraControlsChanged()
 {
-    switch (camswitch::clickAction(source, cameraFacts(), mouse)) {
-    case camswitch::Action::None: break;
-    case camswitch::Action::Switch: camera_.setSource(source); break;
-    case camswitch::Action::ChooseImage: chooseCameraImage(); break;
-    case camswitch::Action::ChooseWebcam:
-        webcamMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(
-            cameraSwitch_.isShowing() ? static_cast<juce::Component*>(&cameraSwitch_) : &cameraButton_));
-        break;
-    }
     cameraSwitch_.refresh();
+    preview_.refresh();
+}
+
+void MainComponent::switchCameraSlot(int slot, bool mouse)
+{
+    switch (camswitch::clickAction(slot, cameraFacts(), mouse)) {
+    case camswitch::Action::None: break;
+    case camswitch::Action::Switch: camera_.showSlot(slot); break;
+    case camswitch::Action::ChooseSource: showSlotMenu(slot); break;
+    case camswitch::Action::ChooseImage: chooseSlotImage(slot); break;
+    case camswitch::Action::ChooseWebcam: webcamMenu(slot).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(slotTarget(slot))); break;
+    }
+    cameraControlsChanged();
+}
+
+juce::Component* MainComponent::slotTarget(int slot)
+{
+    return cameraSwitch_.isShowing() ? &cameraSwitch_.slotButton(slot) : static_cast<juce::Component*>(&cameraButton_);
+}
+
+void MainComponent::switchProfile(int index)
+{
+    const auto& all = profiles_.profiles();
+    if (index < 0 || index >= static_cast<int>(all.size()) || index == profiles_.activeIndex()) return;
+    profiles_.setActive(all[static_cast<std::size_t>(index)].id);
+    camera_.applyProfile(profiles_.active());
+    cameraControlsChanged();
 }
 
 bool MainComponent::keyPressed(const juce::KeyPress& key)
 {
-    using VirtualCamera::Source;
     const auto mods = key.getModifiers();
-    if (!mods.isCommandDown() || mods.isShiftDown() || mods.isAltDown()) return false;
-    const int code = key.getKeyCode();
-    if (code < '1' || code > '3') return false;
-    switchCameraSource(code == '1' ? Source::Image : code == '2' ? Source::Browser : Source::Webcam, false);
+    if (!mods.isCommandDown() || mods.isAltDown()) return false;
+    int digit = key.getKeyCode() >= '1' && key.getKeyCode() <= '9' ? key.getKeyCode() - '0' : 0;
+    // Ctrl+Shift+2 and +6 are control characters on Windows (Ctrl+@, Ctrl+^), which may come
+    // without their key: the digit key that is down.
+    for (int d = 1; d <= 9 && digit == 0 && mods.isShiftDown(); ++d)
+        if (juce::KeyPress::isKeyCurrentlyDown('0' + d)) digit = d;
+    if (digit == 0) return false;
+    if (mods.isShiftDown()) { // Ctrl+Shift+1..9: the profile
+        switchProfile(digit - 1);
+        return true;
+    }
+    if (digit > 2) return false;
+    switchCameraSlot(digit - 1, false);
     return true;
 }
 
-juce::PopupMenu MainComponent::webcamMenu()
+camprofile::SourceSpec MainComponent::slotSpec(int slot) const
+{
+    // A secondary that is not there starts afresh.
+    return slot == 1 && !camera_.hasSecondary() ? camprofile::SourceSpec() : camera_.slot(slot);
+}
+
+void MainComponent::setSlot(int slot, const camprofile::SourceSpec& spec)
+{
+    if (const auto error = camera_.setSlot(slot, spec); error.isNotEmpty())
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "EZM Camera", error);
+    cameraControlsChanged();
+}
+
+juce::PopupMenu MainComponent::slotMenu(int slot)
+{
+    using VirtualCamera::Source;
+    const bool present = slot == 0 || camera_.hasSecondary();
+    const auto& spec = camera_.slot(slot);
+    juce::PopupMenu menu;
+    menu.addItem(spec.kind == Source::Image && present && spec.image != juce::File() ? "Image: " + spec.image.getFileName() + "..."
+                                                                                     : juce::String("Image..."),
+                 true, present && spec.kind == Source::Image, [this, slot] { chooseSlotImage(slot); });
+    menu.addItem("Browser video", true, present && spec.kind == Source::Browser, [this, slot] {
+        auto s = slotSpec(slot);
+        s.kind = Source::Browser;
+        setSlot(slot, s);
+    });
+    menu.addSubMenu("Webcam", webcamMenu(slot), true, nullptr, present && spec.kind == Source::Webcam);
+    if (present && spec.kind == Source::Browser)
+        menu.addItem(spec.image != juce::File() ? "Image while no video: " + spec.image.getFileName() + "..."
+                                                : juce::String("Image while no video..."),
+                     [this, slot] { chooseSlotImage(slot, false); });
+    if (slot == 1) {
+        menu.addSeparator();
+        menu.addItem("None", true, !present, [this] {
+            camera_.clearSecondary();
+            cameraControlsChanged();
+        });
+    }
+    return menu;
+}
+
+void MainComponent::showSlotMenu(int slot)
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(slot == 0 ? "Primary source" : "Secondary source");
+    const auto items = slotMenu(slot);
+    for (juce::PopupMenu::MenuItemIterator it(items); it.next();) menu.addItem(it.getItem());
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(slotTarget(slot)));
+}
+
+juce::PopupMenu MainComponent::webcamMenu(int slot)
 {
     using VirtualCamera::Source;
     // The devices as Windows lists them (EZM Camera itself left out); the chosen one
     // ticked, also when it moved to another USB port.
+    const bool present = slot == 0 || camera_.hasSecondary();
     const auto devices = camera_.webcamDevices();
-    const auto& chosen = camera_.webcamDevice();
-    const int current = camera_.source() == Source::Webcam ? webcam::find(devices, chosen.link, chosen.name) : -1;
+    const auto& chosen = camera_.slot(slot).webcam;
+    const bool isWebcam = present && camera_.slot(slot).kind == Source::Webcam;
+    const int current = isWebcam ? webcam::find(devices, chosen.link, chosen.name) : -1;
     juce::PopupMenu webcams;
     for (int i = 0; i < static_cast<int>(devices.size()); ++i) {
         const auto& device = devices[static_cast<std::size_t>(i)];
@@ -1430,30 +1531,133 @@ juce::PopupMenu MainComponent::webcamMenu()
         const auto same = std::count_if(devices.begin(), devices.begin() + i,
                                         [&](const webcam::Device& d) { return d.name == device.name; });
         const auto label = device.name + (same > 0 ? " (" + juce::String(static_cast<int>(same) + 1) + ")" : juce::String());
-        webcams.addItem(label, true, i == current, [this, device] { camera_.setWebcam(device); });
+        webcams.addItem(label, true, i == current, [this, slot, device] {
+            auto s = slotSpec(slot);
+            if (s.kind != Source::Webcam || s.webcam.link != device.link) s.webcamFormat.clear(); // another device: Auto
+            s.kind = Source::Webcam;
+            s.webcam = device;
+            setSlot(slot, s);
+        });
     }
     if (devices.empty()) webcams.addItem("(no webcam found)", false, false, [] {});
-    if (camera_.source() == Source::Webcam && current < 0 && chosen.name.isNotEmpty())
-        webcams.addItem(chosen.name + " (not connected)", false, true, [] {});
+    if (isWebcam && current < 0 && chosen.name.isNotEmpty()) webcams.addItem(chosen.name + " (not connected)", false, true, [] {});
     return webcams;
 }
 
-void MainComponent::chooseCameraImage()
+void MainComponent::chooseSlotImage(int slot, bool makeImage)
 {
-    cameraChooser_ = std::make_unique<juce::FileChooser>("Image for EZM Camera", camera_.image(), "*.png;*.jpg;*.jpeg;*.bmp;*.gif");
+    cameraChooser_ = std::make_unique<juce::FileChooser>("Image for EZM Camera", camera_.slot(slot).image, "*.png;*.jpg;*.jpeg;*.bmp;*.gif");
     cameraChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                [this](const juce::FileChooser& chooser) {
+                                [this, slot, makeImage](const juce::FileChooser& chooser) {
                                     const auto file = chooser.getResult();
                                     if (file == juce::File()) return;
-                                    if (const auto error = camera_.setImage(file); error.isNotEmpty())
-                                        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "EZM Camera", error);
+                                    auto s = slotSpec(slot);
+                                    if (makeImage) s.kind = VirtualCamera::Source::Image;
+                                    s.image = file;
+                                    setSlot(slot, s);
                                 });
+}
+
+juce::PopupMenu MainComponent::profilesMenu()
+{
+    juce::PopupMenu menu;
+    const auto& all = profiles_.profiles();
+    for (int i = 0; i < static_cast<int>(all.size()); ++i) {
+        auto name = all[static_cast<std::size_t>(i)].name;
+        juce::PopupMenu::Item item(name);
+        item.setTicked(i == profiles_.activeIndex()).setAction([this, i] { switchProfile(i); });
+        if (i < 9) item.shortcutKeyDescription = "Ctrl+Shift+" + juce::String(i + 1);
+        menu.addItem(item);
+    }
+    menu.addSeparator();
+    menu.addItem("New profile...", [this] { newProfile(); });
+    menu.addItem("Rename...", [this] { renameProfile(); });
+    menu.addItem("Duplicate", [this] {
+        if (const auto error = profiles_.duplicate(profiles_.active().id); error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Camera profiles", error);
+        cameraControlsChanged(); // (the same settings: nothing to apply)
+    });
+    menu.addItem("Delete...", all.size() > 1, false, [this] { deleteProfile(); });
+    menu.addSeparator();
+    menu.addItem("Profile settings...", [this] { showProfileSettings(); });
+    menu.addItem("Show profiles folder", [this] { profiles_.folder().revealToUser(); });
+    return menu;
+}
+
+// Asks for a name; ok(name) runs on OK.
+void MainComponent::askProfileName(const juce::String& title, const juce::String& message, const juce::String& initial,
+                                   std::function<void(const juce::String&)> ok)
+{
+    auto* window = new juce::AlertWindow(title, message, juce::MessageBoxIconType::NoIcon, this);
+    window->addTextEditor("name", initial);
+    window->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    window->enterModalState(true, juce::ModalCallbackFunction::create([window, ok = std::move(ok)](int result) {
+                                if (result == 1) ok(window->getTextEditorContents("name").trim());
+                            }),
+                            true);
+}
+
+void MainComponent::newProfile()
+{
+    askProfileName("New camera profile", "A copy of \"" + profiles_.active().name + "\" with this name:",
+                   profiles_.uniqueName("Profile"), [this](const juce::String& name) {
+                       auto from = camera_.profile();
+                       if (const auto error = profiles_.create(name, from); error.isNotEmpty())
+                           juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Camera profiles", error);
+                       cameraControlsChanged();
+                   });
+}
+
+void MainComponent::renameProfile()
+{
+    askProfileName("Rename camera profile", {}, profiles_.active().name, [this, id = profiles_.active().id](const juce::String& name) {
+        if (const auto error = profiles_.rename(id, name); error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Camera profiles", error);
+        cameraControlsChanged();
+    });
+}
+
+void MainComponent::deleteProfile()
+{
+    const auto& p = profiles_.active();
+    juce::AlertWindow::showOkCancelBox(
+        juce::MessageBoxIconType::QuestionIcon, "Delete camera profile",
+        "Delete the profile \"" + p.name + "\"? Its file goes to the Recycle Bin.", "Delete", "Cancel", this,
+        juce::ModalCallbackFunction::create([this, id = p.id](int result) {
+            if (result != 1) return;
+            if (const auto error = profiles_.remove(id); error.isNotEmpty()) {
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Camera profiles", error);
+                return;
+            }
+            camera_.applyProfile(profiles_.active());
+            cameraControlsChanged();
+        }));
+}
+
+void MainComponent::showProfileSettings()
+{
+    juce::DialogWindow::LaunchOptions options;
+    auto* content = new ProfileSettings(camera_, profiles_);
+    content->onRename = [this](const juce::String& name) {
+        const auto error = profiles_.rename(profiles_.active().id, name);
+        cameraControlsChanged();
+        return error;
+    };
+    content->onSlotsChanged = [this] { cameraControlsChanged(); };
+    options.content.setOwned(content);
+    options.dialogTitle = "Camera profile";
+    options.dialogBackgroundColour = kBackground;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+    options.launchAsync();
 }
 
 void MainComponent::showCameraMenu()
 {
     using VirtualCamera::Fit;
     using VirtualCamera::Installation;
+    using VirtualCamera::Source;
     auto report = [](const juce::String& error) {
         if (error.isNotEmpty())
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "EZM Camera", error);
@@ -1466,13 +1670,15 @@ void MainComponent::showCameraMenu()
                  [this, report, on = !camera_.enabled()] { camera_.setEnabled(on, report); });
     menu.addItem("Show preview", true, preview_.isVisible(), [this] { setPreviewShown(!preview_.isVisible()); });
     menu.addSeparator();
-    using VirtualCamera::Source;
-    menu.addItem("Source: Image", true, camera_.source() == Source::Image, [this] { camera_.setSource(Source::Image); });
-    menu.addItem("Source: Browser video", true, camera_.source() == Source::Browser,
-                 [this] { camera_.setSource(Source::Browser); });
-    menu.addSubMenu("Source: Webcam", webcamMenu(), true, nullptr, camera_.source() == Source::Webcam);
+    menu.addSubMenu("Profile: " + profiles_.active().name, profilesMenu());
+    menu.addItem("Profile settings...", [this] { showProfileSettings(); });
+    menu.addSeparator();
+    const auto profile = camera_.profile();
+    menu.addSubMenu("Primary: " + camprofile::shortName(profile, 0), slotMenu(0), true, nullptr, camera_.shownSlot() == 0);
+    menu.addSubMenu("Secondary: " + camprofile::shortName(profile, 1), slotMenu(1), true, nullptr, camera_.shownSlot() == 1);
     {
-        // The fade between sources (the buttons under the preview, these items, Ctrl+1/2/3).
+        // The fade between the sources and between profiles (the buttons under the preview,
+        // Ctrl+1/2, Ctrl+Shift+1..9).
         juce::PopupMenu transitions;
         for (const int ms : transition::kChoicesMs)
             transitions.addItem(ms == 0 ? juce::String("Cut") : juce::String(ms / 1000.0) + " s", true, camera_.transitionMs() == ms,
@@ -1495,7 +1701,7 @@ void MainComponent::showCameraMenu()
         if (!listed) formats.addItem(wanted, true, true, [] {});
         menu.addSubMenu("Webcam format", formats);
     }
-    if (camera_.source() == Source::Browser) {
+    if (profile.primary.kind == Source::Browser || (profile.hasSecondary && profile.secondary.kind == Source::Browser)) {
         menu.addItem("Browser: " + (camera_.enabled() ? camera_.browserStatus() : juce::String("enable EZM Camera first")), false,
                      false, [] {});
         menu.addItem("Pairing code: " + camera_.pairingCode(), false, false, [] {});
@@ -1503,10 +1709,6 @@ void MainComponent::showCameraMenu()
     }
     menu.addItem("How to install the browser extension...", [this] { showBrowserExtensionHelp(); });
     menu.addSeparator();
-    const auto& image = camera_.image();
-    menu.addItem(image == juce::File() ? juce::String("(no image)") : "Image: " + image.getFileName(), false, false, [] {});
-    menu.addItem("Choose image...", [this] { chooseCameraImage(); });
-    menu.addItem("Clear image", image != juce::File(), false, [this] { camera_.setImage({}); });
     menu.addItem("Fill (crop the edges)", true, camera_.fit() == Fit::Fill, [this] { camera_.setFit(Fit::Fill); });
     menu.addItem("Fit (black bars)", true, camera_.fit() == Fit::Fit, [this] { camera_.setFit(Fit::Fit); });
     menu.addItem("Mirror (flip left-right)", true, camera_.mirror(), [this] { camera_.setMirror(!camera_.mirror()); });
@@ -1525,7 +1727,10 @@ void MainComponent::showCameraMenu()
             menu.addItem("Update EZM Camera (administrator)...", ready, false, [this, report] { camera_.reinstall(report); });
         menu.addItem("Uninstall EZM Camera (administrator)...", ready, false, [this, report] { camera_.uninstall(report); });
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraButton_));
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraButton_),
+                       [weak = juce::Component::SafePointer<MainComponent>(this)](int) {
+                           if (weak != nullptr) weak->cameraControlsChanged();
+                       });
 }
 
 void MainComponent::showTickerSettings()

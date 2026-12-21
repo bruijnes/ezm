@@ -161,7 +161,7 @@ private:
     juce::Image overlay_, under_;
 };
 
-OverlaySettings::OverlaySettings(CameraOutput& camera) : camera_(camera), preview_(std::make_unique<Preview>(*this))
+OverlaySettings::OverlaySettings(CameraOutput& camera, bool embedded) : camera_(camera), preview_(std::make_unique<Preview>(*this))
 {
     setUpLabel(fileLabel_, "Overlay");
     setUpLabel(file_, {}, false);
@@ -250,6 +250,7 @@ OverlaySettings::OverlaySettings(CameraOutput& camera) : camera_(camera), previe
 
     showFile();
     showKey();
+    close_.setVisible(!embedded);
     setSize(560, 684);
     timerCallback();
     startTimer(100);

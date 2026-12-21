@@ -26,7 +26,7 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
-    bool keyPressed(const juce::KeyPress&) override; // Ctrl+1/2/3: EZM Camera's source
+    bool keyPressed(const juce::KeyPress&) override; // Ctrl+1/2: EZM Camera's source; Ctrl+Shift+1..9: its profile
 
     AudioHost& host() noexcept { return host_; }
     PluginHost& plugins() noexcept { return host_.plugins(); }
@@ -58,10 +58,26 @@ private:
     void showSessionMenu();
     void showSurfaceMenu();
     void showCameraMenu();
-    juce::PopupMenu webcamMenu(); // the devices to capture (Source: Webcam)
-    void chooseCameraImage();
-    void switchCameraSource(VirtualCamera::Source source, bool mouse); // the switch row and the shortcuts
+    // EZM Camera's sources (0 primary, 1 secondary): what each is, and which shows.
+    juce::PopupMenu slotMenu(int slot);
+    void showSlotMenu(int slot);
+    juce::PopupMenu webcamMenu(int slot); // the devices to capture
+    void chooseSlotImage(int slot, bool makeImage = true); // makeImage false: browser video's fallback
+    camprofile::SourceSpec slotSpec(int slot) const;
+    void setSlot(int slot, const camprofile::SourceSpec& spec);
+    void switchCameraSlot(int slot, bool mouse); // the buttons under the preview and the shortcuts
+    juce::Component* slotTarget(int slot);
     camswitch::Facts cameraFacts();
+    // Its profiles.
+    juce::PopupMenu profilesMenu();
+    void switchProfile(int index);
+    void newProfile();
+    void renameProfile();
+    void deleteProfile();
+    void showProfileSettings();
+    void askProfileName(const juce::String& title, const juce::String& message, const juce::String& initial,
+                        std::function<void(const juce::String&)> ok);
+    void cameraControlsChanged(); // the controls under the preview show it at once
     void showBrowserExtensionHelp();
     void showTickerSettings();
     void showAwaySettings();
@@ -78,7 +94,9 @@ private:
 
     AudioHost host_;
     SurfaceLink surfaceLink_{ host_.graph() };
+    camprofile::Store profiles_{ host_.settings(), camprofile::Store::defaultFolder(host_.settings()) }; // EZM Camera's
     CameraOutput camera_{ host_.settings() }; // "EZM Camera" (in EZM's settings, not per device)
+    juce::String profileWriteError_;          // told once
     CameraPreview preview_; // what EZM Camera shows (Camera menu: Show preview)
     CameraSwitch cameraSwitch_; // its sources, under it (shown with it)
     juce::uint32 webcamsListedAt_ = 0; // when the webcams were last listed for cameraSwitch_

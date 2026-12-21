@@ -52,6 +52,8 @@ target_sources(EZM PRIVATE
     src/CameraPreview.cpp
     src/CameraSwitch.cpp
     src/CameraTransition.cpp
+    src/CameraProfiles.cpp
+    src/ProfileSettings.cpp
     src/MainComponent.cpp)
 
 # EzmTheme.h: the look, shared with EZM's own plugins.
@@ -112,6 +114,7 @@ target_sources(ezm_app_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/app/OverlayTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/WebcamTests.cpp
     ${PROJECT_SOURCE_DIR}/tests/app/CameraSwitchTests.cpp
+    ${PROJECT_SOURCE_DIR}/tests/app/CameraProfileTests.cpp
     src/Away.cpp
     src/Overlay.cpp
     src/Webcam.cpp
@@ -122,6 +125,10 @@ target_sources(ezm_app_tests PRIVATE
     src/CameraPreview.cpp
     src/CameraSwitch.cpp
     src/CameraTransition.cpp
+    src/CameraProfiles.cpp
+    src/VirtualCamera.cpp
+    src/BrowserVideo.cpp
+    src/WebcamCapture.cpp
     src/Session.cpp
     src/PluginInsert.cpp
     src/Updater.cpp

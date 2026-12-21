@@ -15,7 +15,8 @@ class CameraOutput;
 class OverlaySettings final : public juce::Component, private juce::Timer
 {
 public:
-    explicit OverlaySettings(CameraOutput& camera);
+    // embedded: a page of Profile settings (ProfileSettings.h), without a Close button of its own.
+    explicit OverlaySettings(CameraOutput& camera, bool embedded = false);
     ~OverlaySettings() override;
 
     void paint(juce::Graphics&) override;

@@ -15,6 +15,8 @@
 
 #include "AnimatedImage.h"
 #include "Away.h"
+#include "CameraProfiles.h"
+#include "CameraSource.h"
 #include "CameraTransition.h"
 #include "Overlay.h"
 #include "Ticker.h"
@@ -48,20 +50,6 @@ int runRegisterHelper(bool install);
 // current one and removes the old files and keys. One line per action.
 juce::StringArray removeOldInstallation();
 
-// What the camera shows.
-enum class Source
-{
-    Image,   // the chosen image
-    Browser, // a <video> the browser extension sends (the image while none arrives)
-    Webcam,  // a video capture device (Webcam.h; the idle frame while none arrives)
-};
-
-enum class Fit
-{
-    Fill, // cover the whole frame, cropping the image's edges
-    Fit,  // show the whole image, with black bars (letterbox)
-};
-
 // The registration as found in the registry and on disk.
 enum class Installation
 {
@@ -92,8 +80,10 @@ juce::Image renderFrame(const juce::Image& image, Fit fit, int width, int height
 class BrowserVideoServer;
 class WebcamCapture;
 
-// The camera as EZM's settings describe it: enabled, the source, the image and how it
-// fits. Writes the frame into the shared memory when it changes and a heartbeat every
+// The camera as EZM's settings (enabled, the browser pairing) and the active profile
+// (CameraProfiles.h: two sources, the image and how it fits, the away image, the overlay, the
+// ticker) describe it. Every change of a profile's setting is reported (onProfileChanged),
+// and applyProfile switches to another profile as a whole. Writes the frame into the shared memory when it changes and a heartbeat every
 // second. An animated GIF plays: its frames are composed and scaled to the camera's size
 // on a background thread when the image, fit or mirror changes (the first frame shows
 // meanwhile; anim::kMaxFrames bounds the memory), then the timer shows each frame for its
@@ -126,7 +116,30 @@ public:
     // Why the last enable / install / uninstall failed (empty: it did not).
     const juce::String& lastError() const noexcept { return lastError_; }
 
-    const juce::File& image() const noexcept { return image_.file; }
+    // The profile's settings as they are now (without its id and name).
+    camprofile::Profile profile() const;
+    // Applies all of a profile: the picture crossfades from what shows to its primary source
+    // over its transition time (fade false: at once, at start-up, keeping the source that
+    // showed), the overlay and the ticker switch at once, the ticker's feed asks the new
+    // portal in the background. The old profile's webcam is released at the switch (the fade
+    // mixes from its last frame, kept).
+    void applyProfile(const camprofile::Profile& profile, bool fade = true);
+    // A setting of the profile was changed (not by applyProfile): message thread.
+    std::function<void()> onProfileChanged;
+
+    // The profile's two sources: the primary (0) and the optional secondary (1), and which
+    // shows (crossfading; saved in the settings, back to the primary with another profile).
+    int shownSlot() const noexcept { return shownSlot_; }
+    void showSlot(int slot);
+    const camprofile::SourceSpec& slot(int slot) const noexcept { return slots_[slot == 1 ? 1 : 0]; }
+    bool hasSecondary() const noexcept { return hasSecondary_; }
+    // A slot's source (slot 1: also adds the secondary); fades when it is the one showing.
+    // Returns an error when its image cannot be read (nothing changes then).
+    juce::String setSlot(int slot, const camprofile::SourceSpec& spec);
+    void clearSecondary(); // (the primary shows)
+
+    // The source showing's image.
+    const juce::File& image() const noexcept { return spec().image; }
     // An empty file clears the image (the camera shows its idle frame). Returns an error
     // when the file cannot be read as an image.
     juce::String setImage(const juce::File& file);
@@ -206,6 +219,7 @@ public:
     // What shows under the overlay and the ticker (null: the idle frame).
     const juce::Image& underlayFrame() const noexcept { return layerFrame(); }
 
+    // The source showing (setSource changes its kind, setWebcam its device and format).
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
     // Crossfades to the new source over the transition time (a cut while the camera is off).
     void setSource(VirtualCamera::Source source);
@@ -226,9 +240,9 @@ public:
     // The webcam (Webcam.h): the chosen device (saved by link and name, found again on
     // another USB port) and format (webcam::describe; empty: Auto). setWebcam also makes it
     // the source.
-    const webcam::Device& webcamDevice() const noexcept { return webcamDevice_; }
+    const webcam::Device& webcamDevice() const noexcept { return spec().webcam; }
     void setWebcam(const webcam::Device& device);
-    const juce::String& webcamFormat() const noexcept { return webcamFormat_; }
+    const juce::String& webcamFormat() const noexcept { return spec().webcamFormat; }
     void setWebcamFormat(const juce::String& format);
     // The capture's state ("1280x720 30 fps MJPG, 30 fps", "Webcam disconnected", ...),
     // with the device's formats once it was opened.
@@ -287,6 +301,11 @@ private:
     void pollVideo();
     void shownChanged();
     static juce::Image loadImage(const juce::File& file);
+    juce::Image sourceImage(const juce::File& file); // loadImage, of the last few files read once
+    void setPictureFile(Picture& picture, const juce::File& file);
+    const camprofile::SourceSpec& spec() const noexcept { return slots_[shownSlot_]; }
+    bool useSpec(const camprofile::SourceSpec& before, bool fade); // false: nothing to switch
+    void profileChanged();
     void renderPicture(Picture& picture);
     void pictureChanged(Picture& picture, bool playing = false); // playing: a GIF moved to its next frame
     void rekeyOverlay(bool inBackground = false);
@@ -356,7 +375,20 @@ private:
     // A playing GIF overlay's frames are keyed here (rekeyOverlay).
     juce::ThreadPool overlayKeying_{ juce::ThreadPoolOptions{}.withThreadName("EZM Camera overlay").withNumberOfThreads(1) };
 
+    // The sources (the image's file is the one showing's), the one showing and its kind.
+    camprofile::SourceSpec slots_[2];
+    bool hasSecondary_ = false;
+    int shownSlot_ = 0;
     VirtualCamera::Source sourceKind_ = VirtualCamera::Source::Image;
+    bool applying_ = false; // applyProfile: no onProfileChanged
+    struct CachedImage
+    {
+        juce::File file;
+        juce::Time modified;
+        juce::Image image;
+    };
+    static constexpr std::size_t kImageCacheSize = 3;
+    std::vector<CachedImage> imageCache_;
     juce::String pairingCode_;
     int browserPort_ = 0;
     std::unique_ptr<BrowserVideoServer> browser_;
@@ -365,9 +397,7 @@ private:
     bool showingVideo_ = false;     // videoFrame_ rather than the image
     const juce::Image noFrame_;
 
-    // Webcam: the chosen device and format, the capture, and what it was started with.
-    webcam::Device webcamDevice_;
-    juce::String webcamFormat_;
+    // Webcam: the capture, and what it was started with.
     std::unique_ptr<WebcamCapture> webcam_;
     juce::String webcamStarted_; // (empty: not started)
     juce::uint64 webcamSerial_ = 0;

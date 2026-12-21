@@ -29,7 +29,7 @@ bool isPreset(int minutes)
 
 } // namespace
 
-AwaySettings::AwaySettings(CameraOutput& camera) : camera_(camera)
+AwaySettings::AwaySettings(CameraOutput& camera, bool embedded) : camera_(camera)
 {
     setUpLabel(imageLabel_, "Away image");
     setUpLabel(file_, {}, false);
@@ -96,6 +96,7 @@ AwaySettings::AwaySettings(CameraOutput& camera) : camera_(camera)
     for (auto* b : { &choose_, &clear_, &close_ }) addAndMakeVisible(*b);
 
     showFile();
+    close_.setVisible(!embedded);
     setSize(520, 276);
     timerCallback();
     startTimer(500);

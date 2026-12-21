@@ -29,7 +29,7 @@ juce::String ago(juce::Time when)
 
 } // namespace
 
-TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
+TickerSettings::TickerSettings(CameraOutput& camera, bool embedded) : camera_(camera)
 {
     setUpLabel(portalLabel_, "Portal");
     setUpLabel(tokenLabel_, "Access token");
@@ -101,6 +101,7 @@ TickerSettings::TickerSettings(CameraOutput& camera) : camera_(camera)
     };
     for (auto* b : { &save_, &forget_, &close_ }) addAndMakeVisible(*b);
 
+    close_.setVisible(!embedded);
     setSize(480, 304);
     timerCallback();
     startTimer(500);

@@ -11,7 +11,8 @@ class CameraOutput;
 class TickerSettings final : public juce::Component, private juce::Timer
 {
 public:
-    explicit TickerSettings(CameraOutput& camera);
+    // embedded: a page of Profile settings (ProfileSettings.h), without a Close button of its own.
+    explicit TickerSettings(CameraOutput& camera, bool embedded = false);
     ~TickerSettings() override;
 
     void paint(juce::Graphics&) override;
