@@ -27,7 +27,10 @@ public:
     WebcamCapture();
     ~WebcamCapture();
 
-    // The video capture devices EZM may use (not EZM Camera). Blocks for a moment.
+    // The video capture devices EZM may use (not EZM Camera). Blocks the calling thread for
+    // as long as MFEnumDeviceSources takes: a moment, or seconds when the camera stack is
+    // busy or stuck. Background threads only (CameraOutput::listWebcamsInBackground), never
+    // the message thread.
     static std::vector<webcam::Device> devices();
 
     // Captures `device` (found again by link or name, Webcam.h) in `format` (webcam::describe;

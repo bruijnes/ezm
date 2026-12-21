@@ -635,18 +635,16 @@ void WebcamCapture::Impl::run(const std::shared_ptr<CaptureSession>& session)
 
 std::vector<webcam::Device> WebcamCapture::devices()
 {
-    // On a thread of its own: COM as Media Foundation wants it, whatever the caller's is.
+    // On the caller's thread (a background one without COM of its own, WebcamCapture.h).
     std::vector<webcam::Device> devices;
-    std::thread([&devices] {
-        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
-            std::vector<ComPtr<IMFActivate>> activates;
-            enumerate(devices, activates);
-            activates.clear();
-            MFShutdown();
-        }
-        if (SUCCEEDED(com)) CoUninitialize();
-    }).join();
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
+        std::vector<ComPtr<IMFActivate>> activates;
+        enumerate(devices, activates);
+        activates.clear();
+        MFShutdown();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
     return webcam::usable(devices);
 }
 

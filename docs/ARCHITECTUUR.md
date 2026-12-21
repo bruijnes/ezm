@@ -165,6 +165,11 @@ thread (elke 5 ms geleegd) en de hardware wordt op ~33 Hz bijgewerkt (alleen wij
 - **Intern 32-bit float**, de gain wordt per sample geramped en er wordt niet onnodig geresampled.
 - Pan law: −3 dB (constant power) voor mono, balance voor stereo.
 - **Gepland:** 64-bit summing in bussen, dither alleen bij integer-uitgangen, true-peak-metering.
+- **Watchdog** (`app/src/Watchdog.h`): een eigen thread controleert twee keer per seconde of de
+  message-thread nog antwoordt; blijft die tien seconden stil, dan laat hij een tweede EZM-proces
+  (`--ezm-write-dump`) een minidump schrijven naar `%LOCALAPPDATA%\Deep Media\EZM\dumps` (de
+  nieuwste drie blijven), zodat een bevroren EZM achteraf te lezen is. Niets dat kan blokkeren (apparaten opsommen, Media Foundation,
+  netwerk) hoort op de message-thread; dat draait op eigen threads met begrensde wachttijden.
 
 ## 9. Teststrategie
 

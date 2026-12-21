@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Deep Media
 #include "BuildInfo.h"
 #include "DebugRecorder.h"
+#include "InstallInfo.h"
 #include "Legacy.h"
 #include "MainComponent.h"
 #include "RealtimeProcess.h"
 #include "Updater.h"
 #include "VirtualCamera.h"
 #include "VirtualDevices.h"
+#include "Watchdog.h"
 
 #include <EzmTheme.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -24,7 +26,8 @@ public:
         const auto params = getCommandLineParameters();
         return params.contains(kVirtualCountFlag) || params.contains(kMicCountFlag) || params.contains(Updater::kApplyFlag)
                || params.contains(Updater::kInstallFlag) || params.contains(VirtualCamera::kRegisterFlag)
-               || params.contains(VirtualCamera::kUnregisterFlag) || params.contains(Legacy::kRemoveFlag);
+               || params.contains(VirtualCamera::kUnregisterFlag) || params.contains(Legacy::kRemoveFlag)
+               || params.contains(watchdog::kDumpFlag);
     }
 
     void initialise(const juce::String& commandLine) override
@@ -37,6 +40,12 @@ public:
         }
         if (const int flag = args.indexOf(kMicCountFlag); flag >= 0) {
             setApplicationReturnValue(VirtualDevices::runConfigureHelper(VirtualDevices::Kind::Mics, args[flag + 1].getIntValue()));
+            quit();
+            return;
+        }
+        // The watchdog's dump writer, for a frozen EZM (Watchdog.h).
+        if (args.contains(watchdog::kDumpFlag)) {
+            setApplicationReturnValue(watchdog::runDumpHelper(args));
             quit();
             return;
         }
@@ -80,10 +89,17 @@ public:
         RealtimeProcess::enable(); // no ticks when the window is hidden or minimised
         juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel_); // every window and dialog
         window_ = std::make_unique<MainWindow>();
+        // A frozen window gets a minidump written for diagnosis (Watchdog.h).
+        watchdog_ = std::make_unique<Watchdog>(InstallInfo::userDataDirectory().getChildFile("dumps"),
+                                               "EZM " + BuildInfo::version() + " (build " + BuildInfo::build() + ")");
     }
     void shutdown() override
     {
+        // The threads are stopped now and the message thread stops answering: a freeze from
+        // here on (a device that does not let go) is still dumped, after a long while.
+        if (watchdog_) watchdog_->shuttingDown();
         window_.reset();
+        watchdog_.reset();
         juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     }
     void systemRequestedQuit() override { quit(); }
@@ -130,6 +146,7 @@ private:
 
     ezm::theme::LookAndFeel lookAndFeel_; // outlives the windows (declared before them)
     std::unique_ptr<MainWindow> window_;
+    std::unique_ptr<Watchdog> watchdog_;
 };
 
 START_JUCE_APPLICATION(EzmApplication)

@@ -39,6 +39,34 @@ std::vector<Device> usable(const std::vector<Device>& devices);
 // the same name; never EZM Camera. -1: not there (unplugged).
 int find(const std::vector<Device>& devices, const juce::String& link, const juce::String& name);
 
+// When the devices are listed. Listing them (MFEnumDeviceSources) blocks the thread that
+// does it for as long as Windows' camera stack takes: usually a moment, but seconds (or
+// for good) when a camera driver or the Frame Server is stuck, so it is done on a thread
+// of its own, never on the message thread, which only ever shows the list as it last
+// came. One listing at a time; a fresh one is asked for when the last was asked for
+// longer than an interval ago (so that a menu opened twice does not list twice).
+class Listing
+{
+public:
+    bool received() const noexcept { return received_; } // a list came (the first one may still be on its way)
+    bool inFlight() const noexcept { return inFlight_; }
+    // Whether to ask now: nothing in flight (or in flight for over staleAfterMs: Windows is
+    // not answering that one; another may still get a list), and the last asked for over
+    // minIntervalMs ago, or never.
+    bool due(juce::uint32 nowMs, juce::uint32 minIntervalMs, juce::uint32 staleAfterMs = kStaleAfterMs) const noexcept;
+    static constexpr juce::uint32 kStaleAfterMs = 30000;
+    // Asked now; returns the request's number, for arrived().
+    juce::uint64 asked(juce::uint32 nowMs) noexcept;
+    // That request's list came. False: a later request was made meanwhile (the list is
+    // stale: not to be used; the later one is still awaited).
+    bool arrived(juce::uint64 request) noexcept;
+
+private:
+    bool received_ = false, inFlight_ = false;
+    juce::uint64 requests_ = 0; // the latest request's number (0: never asked)
+    juce::uint32 askedAt_ = 0;
+};
+
 enum class Pixels
 {
     NV12,

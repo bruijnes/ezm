@@ -103,6 +103,28 @@ int find(const std::vector<Device>& devices, const juce::String& link, const juc
     return -1;
 }
 
+bool Listing::due(juce::uint32 nowMs, juce::uint32 minIntervalMs, juce::uint32 staleAfterMs) const noexcept
+{
+    if (requests_ == 0) return true;
+    const auto since = nowMs - askedAt_;
+    return inFlight_ ? since >= staleAfterMs : since >= minIntervalMs;
+}
+
+juce::uint64 Listing::asked(juce::uint32 nowMs) noexcept
+{
+    inFlight_ = true;
+    askedAt_ = nowMs;
+    return ++requests_;
+}
+
+bool Listing::arrived(juce::uint64 request) noexcept
+{
+    if (request != requests_) return false; // (an older request's: the latest is awaited)
+    inFlight_ = false;
+    received_ = true;
+    return true;
+}
+
 juce::String describe(const Format& format)
 {
     const double fps = format.fps();

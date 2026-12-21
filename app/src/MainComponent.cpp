@@ -1753,7 +1753,8 @@ juce::PopupMenu MainComponent::webcamMenu(int slot)
             setSlot(slot, s);
         });
     }
-    if (devices.empty()) webcams.addItem("(no webcam found)", false, false, [] {});
+    // No list yet: it is on its way (the menu is built once; opened again it has it).
+    if (devices.empty()) webcams.addItem(camera_.webcamsListed() ? "(no webcam found)" : "(listing the webcams...)", false, false, [] {});
     if (isWebcam && current < 0 && chosen.name.isNotEmpty()) webcams.addItem(chosen.name + " (not connected)", false, true, [] {});
     return webcams;
 }
