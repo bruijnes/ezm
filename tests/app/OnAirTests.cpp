@@ -459,3 +459,86 @@ TEST_CASE("on air: the camera switches any source live without changing the prof
     }
     dir.deleteRecursively();
 }
+
+TEST_CASE("on air: the overlay over the webcam only, unless it is to be over everything; it fades with the picture")
+{
+    const juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::createTempFile("ezm-overlay");
+    dir.createDirectory();
+    {
+        juce::PropertiesFile::Options o;
+        o.millisecondsBeforeSaving = -1;
+        juce::PropertiesFile settings(dir.getChildFile("EZM.settings"), o);
+        settings.setValue("cameraEnabled", true);
+        settings.setValue("browserVideoPort", 40000 + juce::Random::getSystemRandom().nextInt(20000));
+        const auto png = [&](const juce::String& name, juce::Colour colour) {
+            juce::Image image(juce::Image::ARGB, 64, 36, true);
+            juce::Graphics(image).fillAll(colour);
+            const auto file = dir.getChildFile(name);
+            juce::FileOutputStream out(file);
+            juce::PNGImageFormat().writeImageToStream(image, out);
+            return file;
+        };
+        camprofile::Profile p;
+        p.primary.image = png("a.png", juce::Colours::red);
+        p.hasSecondary = true;
+        p.secondary.image = png("b.png", juce::Colours::red);
+        p.awayImage = png("away.png", juce::Colours::red);
+        p.overlayOn = true;
+        p.overlayImage = png("overlay.png", juce::Colours::blue);
+        p.overlayKey.keyed = false;
+        p.transitionMs = 0;
+        const auto centre = [](const CameraOutput& c) {
+            const auto& frame = c.shownFrame();
+            return frame.getPixelAt(frame.getWidth() / 2, frame.getHeight() / 2);
+        };
+
+        CameraOutput camera(settings);
+        camera.applyProfile(p, false);
+        camera.poll();
+        // By default over none of these: the images, the away image, the browser.
+        CHECK(camera.overlayWebcamOnly() && !camera.showingOverlay());
+        CHECK(centre(camera) == juce::Colours::red);
+        camera.setManualAway(true);
+        camera.poll();
+        CHECK(camera.showingAway() && !camera.showingOverlay() && centre(camera) == juce::Colours::red);
+        camprofile::SourceSpec browser;
+        browser.kind = Source::Browser;
+        browser.image = p.primary.image;
+        camera.putOnAir(browser);
+        camera.poll();
+        CHECK(!camera.showingOverlay() && centre(camera) == juce::Colours::red);
+
+        // Over everything; and off again.
+        camera.setOverlayWebcamOnly(false);
+        camera.poll();
+        CHECK(!camera.profile().overlayWebcamOnly);
+        CHECK(camera.showingOverlay() && centre(camera) == juce::Colours::blue);
+        camera.setOverlayWebcamOnly(true);
+        camera.poll();
+        CHECK(!camera.showingOverlay() && centre(camera) == juce::Colours::red);
+
+        // From a picture with the overlay to one without: it goes with the fade.
+        p.overlayWebcamOnly = false;
+        p.transitionMs = 400;
+        camera.applyProfile(p, false);
+        camera.poll();
+        CHECK(centre(camera) == juce::Colours::blue);
+        p.overlayWebcamOnly = true;
+        camera.applyProfile(p, true);
+        CHECK(camera.fading() && camera.showingOverlay());
+        int last = 255;
+        bool between = false;
+        for (int i = 0; i < 200 && camera.fading(); ++i) {
+            camera.poll();
+            const int blue = centre(camera).getBlue();
+            CHECK(blue <= last);
+            between = between || (blue > 20 && blue < 235);
+            last = blue;
+            juce::Thread::sleep(20);
+        }
+        CHECK(between && !camera.fading() && !camera.showingOverlay());
+        CHECK(centre(camera) == juce::Colours::red);
+    }
+    dir.deleteRecursively();
+}

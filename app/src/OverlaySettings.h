@@ -38,7 +38,9 @@ private:
     CameraOutput& camera_;
     juce::Label fileLabel_, file_, fitLabel_, colourLabel_, similarityLabel_, smoothnessLabel_, spillLabel_, opacityLabel_, statusLabel_,
         status_, hint_;
-    juce::ToggleButton on_{ "Draw the overlay over the camera's image" }, overCamera_{ "Over the camera's image" };
+    juce::ToggleButton on_{ "Draw the overlay over the camera's image" },
+        webcamOnly_{ "Only over the webcam, not over the other sources" },
+        overCamera_{ "Show this preview over the camera's image" };
     juce::ComboBox fit_, preset_;
     juce::TextButton choose_{ "Choose..." }, clear_{ "Clear" }, swatch_, pick_{ "Pick" }, close_{ "Close" };
     juce::Slider similarity_, smoothness_, spill_, opacity_;

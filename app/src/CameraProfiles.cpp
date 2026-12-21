@@ -125,7 +125,8 @@ bool Profile::sameSettings(const Profile& o) const
 {
     return primary == o.primary && hasSecondary == o.hasSecondary && (!hasSecondary || secondary == o.secondary) && fit == o.fit
            && mirror == o.mirror && transitionMs == o.transitionMs && awayOn == o.awayOn && awayImage == o.awayImage
-           && awayMinutes == o.awayMinutes && overlayOn == o.overlayOn && overlayImage == o.overlayImage && overlayFit == o.overlayFit
+           && awayMinutes == o.awayMinutes && overlayOn == o.overlayOn && overlayWebcamOnly == o.overlayWebcamOnly
+           && overlayImage == o.overlayImage && overlayFit == o.overlayFit
            && sameKey(overlayKey, o.overlayKey) && tickerOn == o.tickerOn && tickerPortal == o.tickerPortal
            && tickerToken == o.tickerToken && tickerStandard == o.tickerStandard && tickerSpeed == o.tickerSpeed
            && tickerHours == o.tickerHours;
@@ -168,6 +169,7 @@ juce::var toJson(const Profile& p)
 
     auto* ov = new juce::DynamicObject();
     ov->setProperty("on", p.overlayOn);
+    ov->setProperty("webcamOnly", p.overlayWebcamOnly);
     ov->setProperty("image", pathOf(p.overlayImage));
     ov->setProperty("fit", fitName(p.overlayFit));
     ov->setProperty("keyed", p.overlayKey.keyed);
@@ -220,6 +222,7 @@ bool fromJson(const juce::var& json, Profile& p, juce::String& error)
 
     const auto& ov = json["overlay"];
     p.overlayOn = flag(ov["on"], false);
+    p.overlayWebcamOnly = flag(ov["webcamOnly"], true); // (also for files from before there was a choice)
     p.overlayImage = fileFrom(text(ov["image"]));
     p.overlayFit = text(ov["fit"], "fit") == "fill" ? Fit::Fill : Fit::Fit;
     auto& key = p.overlayKey;

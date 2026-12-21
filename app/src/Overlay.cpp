@@ -154,14 +154,16 @@ Keyed key(const juce::Image& source, const Keyer& keyer)
     return out;
 }
 
-void blend(juce::Image& frame, const Keyed& overlay, int top, int bottom)
+void blend(juce::Image& frame, const Keyed& overlay, int top, int bottom, int level)
 {
-    if (overlay.empty() || !frame.isValid() || frame.getFormat() != juce::Image::ARGB) return;
+    if (level <= 0 || overlay.empty() || !frame.isValid() || frame.getFormat() != juce::Image::ARGB) return;
     const int h = std::min(frame.getHeight(), overlay.image.getHeight());
     const int w = std::min(frame.getWidth(), overlay.image.getWidth());
     top = std::max(0, top);
     bottom = std::min(h, bottom);
     if (top >= bottom) return;
+    const bool full = level >= kFull;
+    const auto part = static_cast<std::uint32_t>(std::min(level, kFull));
     const juce::Image::BitmapData src(overlay.image, 0, top, w, bottom - top); // (read only)
     const juce::Image::BitmapData dst(frame, 0, top, w, bottom - top, juce::Image::BitmapData::readWrite);
     for (int y = top; y < bottom; ++y) {
@@ -171,13 +173,16 @@ void blend(juce::Image& frame, const Keyed& overlay, int top, int bottom)
             const auto& run = overlay.runs[i];
             const int end = std::min(run.x + run.length, w);
             if (run.x >= end) continue;
-            if (run.opaque) {
+            if (run.opaque && full) {
                 std::memcpy(d + run.x, s + run.x, static_cast<std::size_t>(end - run.x) * 4);
                 continue;
             }
             for (int x = run.x; x < end; ++x) {
                 // Premultiplied "over": d = s + d * (255 - a) / 255, two channels at a time.
-                const std::uint32_t p = s[x], inv = 255 - (p >> 24);
+                std::uint32_t p = s[x];
+                if (!full) // every channel (premultiplied) times part / 256
+                    p = ((((p & 0x00ff00ffu) * part) >> 8) & 0x00ff00ffu) | ((((p >> 8) & 0x00ff00ffu) * part) & 0xff00ff00u);
+                const std::uint32_t inv = 255 - (p >> 24);
                 if (inv == 0) {
                     d[x] = p;
                     continue;

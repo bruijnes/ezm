@@ -188,6 +188,12 @@ OverlaySettings::OverlaySettings(CameraOutput& camera, bool embedded) : camera_(
         timerCallback();
     };
     addAndMakeVisible(on_);
+    webcamOnly_.setToggleState(camera_.overlayWebcamOnly(), juce::dontSendNotification);
+    webcamOnly_.onClick = [this] {
+        camera_.setOverlayWebcamOnly(webcamOnly_.getToggleState());
+        timerCallback();
+    };
+    addAndMakeVisible(webcamOnly_);
 
     choose_.onClick = [this] { chooseFile(); };
     clear_.onClick = [this] {
@@ -251,7 +257,7 @@ OverlaySettings::OverlaySettings(CameraOutput& camera, bool embedded) : camera_(
     showFile();
     showKey();
     close_.setVisible(!embedded);
-    setSize(560, 684);
+    setSize(560, 718);
     timerCallback();
     startTimer(100);
 }
@@ -371,6 +377,8 @@ void OverlaySettings::timerCallback()
     } else if (camera_.overlayKeyed().isNull()) {
         text = "Everything is keyed away: check the key colour and the similarity";
         colour = theme::warn;
+    } else if (camera_.enabled() && !camera_.showingOverlay()) {
+        text = "On, waiting: shows when a webcam is on air";
     } else {
         const auto frames = camera_.overlayAnimationFrames();
         text = frames > 0 ? "Showing (animated GIF, " + juce::String(static_cast<int>(frames)) + " frames)" : juce::String("Showing");
@@ -380,6 +388,8 @@ void OverlaySettings::timerCallback()
     status_.setText(text, juce::dontSendNotification);
     status_.setColour(juce::Label::textColourId, colour);
     if (on_.getToggleState() != camera_.overlayOn()) on_.setToggleState(camera_.overlayOn(), juce::dontSendNotification); // (the menu)
+    if (webcamOnly_.getToggleState() != camera_.overlayWebcamOnly())
+        webcamOnly_.setToggleState(camera_.overlayWebcamOnly(), juce::dontSendNotification);
     preview_->refresh();
 }
 
@@ -397,6 +407,9 @@ void OverlaySettings::resized()
     auto r = row();
     r.removeFromLeft(labelWidth);
     on_.setBounds(r);
+    r = row();
+    r.removeFromLeft(labelWidth);
+    webcamOnly_.setBounds(r);
     r = row();
     fileLabel_.setBounds(r.removeFromLeft(labelWidth));
     clear_.setBounds(r.removeFromRight(70));

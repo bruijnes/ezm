@@ -223,13 +223,16 @@ public:
     // Input EZM sees itself (the control surface's buttons and faders): present at once.
     void noteActivity();
 
-    // The overlay (Overlay.h): a graphic drawn over what the camera shows (the image, the
-    // away image, browser video, the webcam) with its key colour keyed out, under the
-    // ticker; scaled to the frame by its own fit and mirrored with the image. An animated
+    // The overlay (Overlay.h): a graphic drawn over the webcam's picture (or, without
+    // overlayWebcamOnly, over all the camera shows: the images, browser video, the away
+    // image too) with its key colour keyed out, under the ticker; it fades in and out with
+    // a switch between a source that has it and one that does not; scaled to the frame by its own fit and mirrored with the image. An animated
     // GIF plays as the image does. Each overlay frame is keyed once, when it or the key
     // settings change.
     bool overlayOn() const noexcept { return overlayOn_; }
     void setOverlayOn(bool on);
+    bool overlayWebcamOnly() const noexcept { return overlayWebcamOnly_; }
+    void setOverlayWebcamOnly(bool only);
     const juce::File& overlayImage() const noexcept { return overlay_.file; }
     // As setAwayImage; an empty file clears it.
     juce::String setOverlayImage(const juce::File& file);
@@ -244,8 +247,8 @@ public:
     const juce::Image& overlayKeyed() const noexcept { return overlayKeyed_.image; }
     juce::uint64 overlaySerial() const noexcept { return overlaySerial_; } // changes whenever it is keyed
     std::size_t overlayAnimationFrames() const noexcept { return overlay_.frames.size(); }
-    // The overlay is drawn over what the camera shows.
-    bool showingOverlay() const noexcept { return overlayOn_ && enabled_ && !overlayKeyed_.empty(); }
+    // The overlay is drawn over what the camera shows now.
+    bool showingOverlay() const noexcept { return overlayOn_ && enabled_ && !overlayKeyed_.empty() && overlayLevel() > 0; }
     // What shows under the overlay and the ticker (null: the idle frame).
     const juce::Image& underlayFrame() const noexcept { return layerFrame(); }
 
@@ -375,6 +378,15 @@ private:
     {
         return !fade_.active() ? baseFrame() : fade_.showsOldOnly() ? fadeFrom_ : fadeMix_;
     }
+    // How much of the overlay the picture gets (0..overlay::kFull): by the source, in a fade
+    // from the old picture's to the new one's as the mix goes.
+    int overlayTarget() const noexcept { return !overlayWebcamOnly_ || (showingWebcam() && !showingAway_) ? overlay::kFull : 0; }
+    int overlayLevel() const noexcept
+    {
+        if (!fade_.active()) return overlayTarget();
+        if (fade_.showsOldOnly()) return fadeFromOverlay_;
+        return fadeFromOverlay_ + (overlayTarget() - fadeFromOverlay_) * fade_.weight() / transition::kOne;
+    }
     const juce::Image& idleFrame();
     bool fadeTargetReady() const noexcept;
     void beginFade();
@@ -408,6 +420,7 @@ private:
     // its tables, and the current frame keyed.
     Picture overlay_;
     bool overlayOn_ = false;
+    bool overlayWebcamOnly_ = true;
     VirtualCamera::Fit overlayFit_ = VirtualCamera::Fit::Fit;
     overlay::KeySettings overlayKey_;
     std::shared_ptr<const overlay::Keyer> overlayKeyer_;
@@ -495,6 +508,7 @@ private:
     int transitionMs_ = transition::kDefaultMs;
     transition::Fade fade_;
     juce::Image fadeFrom_, fadeMix_;
+    int fadeFromOverlay_ = 0; // the overlay's level over the old picture
     juce::uint32 fadeMixAt_ = 0;
     juce::uint32 fadeLateUntil_ = 0;
 

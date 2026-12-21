@@ -62,6 +62,7 @@ Profile sample(const Sandbox& box)
     p.awayImage = box.image("away.gif");
     p.awayMinutes = 15;
     p.overlayOn = true;
+    p.overlayWebcamOnly = false;
     p.overlayImage = box.image("lower third.png");
     p.overlayFit = Fit::Fill;
     p.overlayKey.keyed = false;
@@ -111,6 +112,7 @@ TEST_CASE("camera profiles: a profile's JSON holds every setting but the token")
     CHECK(back.awayMinutes == away::kMinMinutes);
     CHECK(juce::exactlyEqual(back.overlayKey.opacity, 1.0f));
     CHECK(back.overlayImage == juce::File());
+    CHECK(back.overlayWebcamOnly); // (a file from before the choice)
     CHECK(back.primary.kind == Source::Image);
     CHECK(back.tickerPortal == ticker::kDefaultPortal);
 }

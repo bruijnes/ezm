@@ -79,8 +79,9 @@ Keyed key(const juce::Image& source, const KeySettings& settings);
 Keyed key(const juce::Image& source, const Keyer& keyer); // (frame after frame: the table made once)
 
 // Draws the keyed overlay over rows [top, bottom) of `frame` (ARGB, the overlay's size;
-// opaque, as camera frames are).
-void blend(juce::Image& frame, const Keyed& overlay, int top, int bottom);
+// opaque, as camera frames are). level: how much of it, 0 (nothing) .. kFull, for a fade.
+inline constexpr int kFull = 256;
+void blend(juce::Image& frame, const Keyed& overlay, int top, int bottom, int level = kFull);
 
 // The key colour as stored in the settings ("00ff00") and back (anything else: green).
 juce::String colourToString(juce::Colour colour);

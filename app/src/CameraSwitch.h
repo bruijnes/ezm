@@ -56,6 +56,7 @@ struct Facts
     bool hasAwayImage = false;           // an away image is chosen (and can be read)
     bool autoAway = false;               // the automatic away is on (Away settings)
     bool overlayOn = false;
+    bool overlayWebcamOnly = true;
     bool hasOverlay = false;             // an overlay image is chosen
     bool tickerOn = false;
     juce::StringArray profiles;          // their names, in the menu's order

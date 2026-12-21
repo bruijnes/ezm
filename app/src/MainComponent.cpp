@@ -1977,6 +1977,8 @@ void MainComponent::showCameraMenu()
     menu.addItem("Mirror (flip left-right)", true, camera_.mirror(), [this] { camera_.setMirror(!camera_.mirror()); });
     menu.addSeparator();
     menu.addItem("Overlay", true, camera_.overlayOn(), [this] { camera_.setOverlayOn(!camera_.overlayOn()); });
+    menu.addItem("Overlay only over the webcam", true, camera_.overlayWebcamOnly(),
+                 [this] { camera_.setOverlayWebcamOnly(!camera_.overlayWebcamOnly()); });
     menu.addItem("Overlay settings...", [this] { showOverlaySettings(); });
     menu.addSeparator();
     menu.addItem("Ticker", true, camera_.ticker(), [this] { camera_.setTicker(!camera_.ticker()); });

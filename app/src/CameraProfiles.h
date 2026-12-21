@@ -65,6 +65,7 @@ struct Profile
     int awayMinutes = away::kDefaultMinutes;
 
     bool overlayOn = false;
+    bool overlayWebcamOnly = true; // over the webcam's picture alone, not the other sources or the away image
     juce::File overlayImage;
     Fit overlayFit = Fit::Fit;
     overlay::KeySettings overlayKey;

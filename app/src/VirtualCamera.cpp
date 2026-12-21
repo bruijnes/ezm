@@ -621,6 +621,7 @@ camprofile::Profile CameraOutput::profile() const
     p.awayImage = away_.file;
     p.awayMinutes = awayDetector_.timeoutMinutes();
     p.overlayOn = overlayOn_;
+    p.overlayWebcamOnly = overlayWebcamOnly_;
     p.overlayImage = overlay_.file;
     p.overlayFit = overlayFit_;
     p.overlayKey = overlayKey_;
@@ -663,9 +664,10 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
     if (awayFile || rerender || awayWas != awayWanted()) renderPicture(away_);
 
     // Overlay: switches at once (it is drawn over the fade).
-    const bool overlayWas = overlayOn_;
+    const bool overlayWas = overlayOn_, webcamOnlyWas = overlayWebcamOnly_;
     const auto overlayFitWas = overlayFit_;
     overlayOn_ = p.overlayOn;
+    overlayWebcamOnly_ = p.overlayWebcamOnly;
     overlayFit_ = p.overlayFit;
     const bool keyChanged = !camprofile::sameKey(p.overlayKey, overlayKey_);
     if (keyChanged) {
@@ -676,7 +678,7 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
     if (overlayFile) setPictureFile(overlay_, p.overlayImage);
     if (overlayFile || rerender || overlayWas != overlayOn_ || overlayFitWas != overlayFit_) renderPicture(overlay_); // (keys it)
     else if (keyChanged) rekeyOverlay();
-    if (overlayWas != overlayOn_) shownChanged();
+    if (overlayWas != overlayOn_ || webcamOnlyWas != overlayWebcamOnly_) shownChanged();
 
     // Ticker: the feed asks the new portal (in the background) when it or the token changed.
     tickerOn_ = p.tickerOn;
@@ -936,6 +938,14 @@ void CameraOutput::setOverlayOn(bool on)
     updateBrowserServer(); // the timer's rate
 }
 
+void CameraOutput::setOverlayWebcamOnly(bool only)
+{
+    if (only == overlayWebcamOnly_) return;
+    overlayWebcamOnly_ = only;
+    profileChanged();
+    if (overlayOn_) shownChanged();
+}
+
 juce::String CameraOutput::setOverlayImage(const juce::File& file)
 {
     if (file != juce::File() && !sourceImage(file).isValid()) return "Could not read " + file.getFileName() + " as an image.";
@@ -989,7 +999,7 @@ void CameraOutput::setOverlayKeyed(overlay::Keyed keyed)
 {
     overlayKeyed_ = std::move(keyed);
     ++overlaySerial_;
-    if (overlayOn_) shownChanged();
+    if (overlayOn_ && overlayLevel() > 0) shownChanged();
 }
 
 void CameraOutput::noteActivity()
@@ -1328,6 +1338,7 @@ void CameraOutput::beginFade()
     }
     using From = transition::Fade::From;
     const juce::Image current = layerFrame(); // (before the fade's new state changes what that is)
+    fadeFromOverlay_ = overlayLevel();        // (likewise)
     const auto from = fade_.start(steadyMs(), transitionMs_, false); // ready or not: updateFade looks
     if (from == From::Mix) {
         std::swap(fadeFrom_, fadeMix_); // the mix as it shows now is the old picture
@@ -1414,7 +1425,7 @@ void CameraOutput::compose(bool whole, bool withOverlay)
         g.reduceClipRegion(0, top, w, h - top);
         g.drawImageAt(base, 0, 0);
     }
-    if (withOverlay) overlay::blend(composed_, overlayKeyed_, top, h);
+    if (withOverlay) overlay::blend(composed_, overlayKeyed_, top, h, overlayLevel());
     if (bandShowing_)
         ticker::drawBand(composed_, tickerTrack_.segments(), tickerScroll_.position(), [this](juce::uint64 id) {
             const auto it = tickerStrips_.find(id);

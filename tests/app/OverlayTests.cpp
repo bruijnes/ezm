@@ -171,6 +171,17 @@ TEST_CASE("overlay: keying an image finds the runs, blending draws only them")
     CHECK(part.getPixelAt(15, 3) == juce::Colour(0xff204060));
     CHECK(part.getPixelAt(15, 4) == juce::Colours::white);
 
+    // Half of it (a fade): opaque white half way, the half red a quarter; nothing at 0.
+    juce::Image half = solid(64, 8, juce::Colour(0xff204060));
+    overlay::blend(half, keyed, 0, 8, 0);
+    CHECK(half.getPixelAt(15, 3) == juce::Colour(0xff204060));
+    overlay::blend(half, keyed, 0, 8, overlay::kFull / 2);
+    const auto white = half.getPixelAt(15, 3), red = half.getPixelAt(40, 6);
+    CHECK(white.getAlpha() == 255 && red.getAlpha() == 255);
+    CHECK(std::abs(white.getRed() - 0x8f) <= 2 && std::abs(white.getGreen() - 0x9f) <= 2 && std::abs(white.getBlue() - 0xaf) <= 2);
+    CHECK(std::abs(red.getRed() - 0x58) <= 2 && std::abs(red.getGreen() - 0x30) <= 2 && std::abs(red.getBlue() - 0x48) <= 2);
+    CHECK(half.getPixelAt(5, 3) == juce::Colour(0xff204060));
+
     // All green: nothing to draw.
     CHECK(overlay::key(solid(16, 4, overlay::kGreen), {}).empty());
     // A JPEG-like RGB image is converted first.

@@ -39,6 +39,7 @@ Facts factsFor(const camprofile::Profile& p, const camprofile::SourceSpec& live,
     f.hasAwayImage = p.awayImage != juce::File();
     f.autoAway = p.awayOn;
     f.overlayOn = p.overlayOn;
+    f.overlayWebcamOnly = p.overlayWebcamOnly;
     f.hasOverlay = p.overlayImage != juce::File();
     f.tickerOn = p.tickerOn;
     return f;
@@ -160,8 +161,9 @@ ButtonState overlayButton(const Facts& f)
     b.label = "Overlay";
     b.lit = f.overlayOn;
     b.usable = f.hasOverlay;
-    b.tooltip = f.hasOverlay ? juce::String("The overlay over the picture: on / off")
-                             : juce::String("No overlay image chosen (Camera menu: Overlay settings)");
+    b.tooltip = !f.hasOverlay         ? juce::String("No overlay image chosen (Camera menu: Overlay settings)")
+                : f.overlayWebcamOnly ? juce::String("The overlay over the webcam's picture (not over the other sources): on / off")
+                                      : juce::String("The overlay over the picture: on / off");
     return b;
 }
 
