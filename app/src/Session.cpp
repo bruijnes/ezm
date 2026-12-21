@@ -318,7 +318,7 @@ juce::String Session::addFxFader(const juce::String& name, ezm::RoutingGraph& gr
     return strips_.back().key;
 }
 
-void Session::removeFxFader(const juce::String& key, ezm::RoutingGraph& graph)
+void Session::removeFxFader(juce::String key, ezm::RoutingGraph& graph) // (a copy: the strip goes)
 {
     auto unlink = [&key](const std::vector<std::shared_ptr<ezm::InsertProcessor>>& inserts) {
         for (const auto& insert : inserts)
@@ -332,7 +332,8 @@ void Session::removeFxFader(const juce::String& key, ezm::RoutingGraph& graph)
         for (auto& ref : s.pluginRefs)
             if (ref.fader == key) ref.fader = ref.param = {};
     }
-    if (auto* s = find(key); s && s->fxFader) graph.removeNode(s->id);
+    for (const auto& s : strips_)
+        if (s.fxFader && s.key == key) graph.removeNode(s.id);
     std::erase_if(strips_, [&](const Strip& s) { return s.fxFader && s.key == key; });
 }
 

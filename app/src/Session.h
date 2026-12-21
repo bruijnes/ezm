@@ -121,7 +121,7 @@ public:
     // controlled (their parameters keep their last value). Both may move the strips in
     // memory: Strip pointers from before are invalid afterwards.
     juce::String addFxFader(const juce::String& name, ezm::RoutingGraph& graph, float gainDb);
-    void removeFxFader(const juce::String& key, ezm::RoutingGraph& graph);
+    void removeFxFader(juce::String key, ezm::RoutingGraph& graph);
     Strip* find(const juce::String& key);
 
     // Strips present in the graph, in fader order.

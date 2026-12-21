@@ -610,13 +610,16 @@ public:
         fader_.setDoubleClickReturnValue(true, ezm::fader::dbToPosition(0.0f, owner_.faderMaxDb()));
         fader_.updateText(); // the text box was filled before textFromValueFunction existed
         fader_.onValueChange = [this] {
-            state().gainDb.store(ezm::fader::positionToDb(static_cast<float>(fader_.getValue()), owner_.faderMaxDb()));
+            if (auto* st = owner_.host().graph().state(id_))
+                st->gainDb.store(ezm::fader::positionToDb(static_cast<float>(fader_.getValue()), owner_.faderMaxDb()));
         };
         addAndMakeVisible(fader_);
         mute_.setClickingTogglesState(true);
         mute_.setColour(juce::TextButton::buttonOnColourId, theme::mute);
         mute_.setColour(juce::TextButton::textColourOnId, theme::onAccent);
-        mute_.onClick = [this] { state().mute.store(mute_.getToggleState()); };
+        mute_.onClick = [this] {
+            if (auto* st = owner_.host().graph().state(id_)) st->mute.store(mute_.getToggleState());
+        };
         addAndMakeVisible(mute_);
         updateTooltips();
         syncFromState();
@@ -624,7 +627,9 @@ public:
 
     void syncFromState() override
     {
-        auto& s = state();
+        auto* st = owner_.host().graph().state(id_);
+        if (st == nullptr) return; // deleted; the mixer is redrawn next
+        auto& s = *st;
         const double pos = ezm::fader::dbToPosition(s.gainDb.load(), owner_.faderMaxDb());
         if (!fader_.isMouseButtonDown() && std::abs(fader_.getValue() - pos) > 1e-4)
             fader_.setValue(pos, juce::dontSendNotification);
@@ -654,8 +659,6 @@ public:
     }
 
 private:
-    ezm::NodeState& state() { return *owner_.host().graph().state(id_); }
-
     void updateTooltips()
     {
         const auto text = owner_.describeFxFader(id_);
@@ -1231,9 +1234,9 @@ void MainComponent::newFxFader(std::shared_ptr<PluginInsert> insert, const juce:
 {
     auto* param = fxfader::findParameter(insert->plugin(), paramKey);
     if (param == nullptr) return;
-    // Named after what it does ("Reverb 1"), starting at the parameter's current value.
+    // Named after what it does ("Reverb", then "Reverb 2"), starting at the parameter's value.
     const auto base = insert->plugin().getName() == "EZM Reverb" ? juce::String("Reverb") : param->getName(20);
-    const auto key = host_.session().addFxFader(base + " 1", host_.graph(),
+    const auto key = host_.session().addFxFader(base, host_.graph(),
                                                 fxfader::toFaderDb(*param, param->getValue(), faderMaxDb_));
     fxfader::link(*insert, key, paramKey);
     fxFadersChanged();

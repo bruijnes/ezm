@@ -27,6 +27,9 @@ public:
         juce::String fader; // the FX fader's Session key ("fx:1"); empty: none
         juce::String param; // fxfader::parameterKey of the parameter
         float sent = -1.0f; // the parameter's value (0..1) as last set or seen; -1: not yet
+        juce::AudioProcessorParameter* cached = nullptr; // `param`, found (fxfader::linksOf)
+        juce::String cachedFor;                          // the key `cached` was found for
+        int decibels = -1;                               // fxfader::isDecibels, checked once; -1: not yet
     };
     FaderLink& faderLink() noexcept { return faderLink_; }
     const FaderLink& faderLink() const noexcept { return faderLink_; }

@@ -28,8 +28,9 @@ juce::Array<juce::AudioProcessorParameter*> controllable(juce::AudioProcessor& p
 juce::AudioProcessorParameter* defaultParameter(juce::AudioProcessor& processor);
 
 // A parameter in dB (label "dB") takes the fader's level in dB as its value, through its
-// own text conversion (clamped to its range; -inf and mute: the bottom). Any other
-// parameter follows the fader's travel: 0 at the bottom, 1 at the top.
+// own text conversion (clamped to its range; -inf and mute: the bottom), when that
+// conversion works both ways (a plugin that cannot parse "-12.00" gets the travel). Any
+// other parameter follows the fader's travel: 0 at the bottom, 1 at the top.
 bool isDecibels(const juce::AudioProcessorParameter& param);
 float toParameter(const juce::AudioProcessorParameter& param, float faderDb, bool mute, float faderMaxDb);
 float toFaderDb(const juce::AudioProcessorParameter& param, float value, float faderMaxDb);

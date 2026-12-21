@@ -27,7 +27,7 @@ constexpr std::array<Tap, 8> kEarlyR{ { { 7.9f, 0.80f }, { 11.1f, -0.70f }, { 22
 constexpr float kMaxPreDelayMs = 100.0f;
 constexpr float kMaxModMs = 0.4f;
 constexpr float kMinScale = 0.2f;
-constexpr float kMaxGlide = 0.08f; // samples of delay change per sample
+constexpr float kMaxGlide = 0.03f; // samples of delay change per sample (a bend of at most ~50 cents)
 
 // Sign of the Hadamard matrix entry (row, column): (-1)^popcount(row & column).
 constexpr float hadamard(int row, int column)
@@ -254,8 +254,14 @@ void Reverb::process(float* const* channels, int numChannels, int numSamples) no
     const float preTarget = static_cast<float>(std::clamp(target_.preDelayMs, 0.0f, kMaxPreDelayMs) * fs_ / 1000.0);
     const float msToSamples = static_cast<float>(fs_ / 1000.0);
 
+    // A NaN or inf would circulate in the tank for ever: the input is checked per sample
+    // (below), and should one get in anyway, the tail is cleared.
+    const auto& probe = lines_[0];
+    if (!std::isfinite(probe.buffer[(probe.write - 1) & probe.mask])) reset();
+
     for (int n = 0; n < numSamples; ++n) {
-        if (count_++ % kStep == 0) control();
+        if (count_ == 0) control();
+        if (++count_ == kStep) count_ = 0;
         sizeScale_ = approach(sizeScale_, scaleTarget, sizeStep_);
         preDelay_ = approach(preDelay_, preTarget, kMaxGlide);
         wet_ = smooth(wet_, wetTarget, levelCoef_);
@@ -265,7 +271,9 @@ void Reverb::process(float* const* channels, int numChannels, int numSamples) no
 
         const float inL = left[n];
         const float inR = stereo ? right[n] : inL;
-        const float x = highCut_.process(lowCut_.process(0.5f * (inL + inR)));
+        float x = 0.5f * (inL + inR);
+        if (!std::isfinite(x)) x = 0.0f;
+        x = highCut_.process(lowCut_.process(x));
 
         // Pre-delay and early reflections (linear interpolation: these move only while
         // size or pre-delay glide).
@@ -324,7 +332,10 @@ void Reverb::process(float* const* channels, int numChannels, int numSamples) no
         wetL = mid + side;
         wetR = mid - side;
 
-        if (stereo) {
+        if (wet_ == 0.0f) { // off: the dry input as it came (also -0, NaN or inf)
+            left[n] = dry_ == 1.0f ? inL : dry_ * inL;
+            if (stereo) right[n] = dry_ == 1.0f ? inR : dry_ * inR;
+        } else if (stereo) {
             left[n] = dry_ * inL + wet_ * wetL;
             right[n] = dry_ * inR + wet_ * wetR;
         } else {

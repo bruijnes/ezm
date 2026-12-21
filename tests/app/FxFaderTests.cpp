@@ -24,6 +24,13 @@ public:
                                                                        juce::NormalisableRange<float>(-80.0f, 6.0f, 0.1f), -12.0f, wet));
         addHostedParameter(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "mix", 1 }, "Mix",
                                                                        juce::NormalisableRange<float>(0.0f, 1.0f), 0.5f));
+        // A "dB" parameter whose text cannot be parsed back (as a host sees a plugin without
+        // string parsing: the value 0).
+        auto broken = juce::AudioParameterFloatAttributes().withLabel("dB").withValueFromStringFunction([](const juce::String&) {
+            return -24.0f;
+        });
+        addHostedParameter(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{ "gain", 1 }, "Gain",
+                                                                       juce::NormalisableRange<float>(-24.0f, 24.0f), 0.0f, broken));
     }
     juce::AudioProcessorParameter& wet() { return *getParameters()[0]; }
     juce::AudioProcessorParameter& mix() { return *getParameters()[1]; }
@@ -119,6 +126,11 @@ TEST_CASE("fx fader: dB parameters take the fader's dB, others its travel")
     CHECK(toParameter(p.wet(), 10.0f, false, 10.0f) == 1.0f);         // above: the top (+6)
     CHECK(toFaderDb(p.wet(), 0.0f, 10.0f) <= fader::kMinDb);
     CHECK_NEAR(toFaderDb(p.wet(), 1.0f, 0.0f), 0.0, 1e-6);            // +6 on a 0 dB fader: its top
+
+    // A dB parameter whose text does not round trip follows the travel instead of the bottom.
+    auto& gain = *p.getParameters()[2];
+    CHECK(!fxfader::isDecibels(gain));
+    CHECK_NEAR(toParameter(gain, 0.0f, false, 10.0f), 0.75, 1e-5);
 
     CHECK_NEAR(toParameter(p.mix(), 0.0f, false, 10.0f), 0.75, 1e-5); // unity is 75 % travel
     CHECK(toParameter(p.mix(), 0.0f, true, 10.0f) == 0.0f);

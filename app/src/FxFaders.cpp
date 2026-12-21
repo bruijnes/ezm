@@ -60,23 +60,52 @@ juce::AudioProcessorParameter* defaultParameter(juce::AudioProcessor& processor)
 
 bool isDecibels(const juce::AudioProcessorParameter& param)
 {
-    return param.getLabel().trim().equalsIgnoreCase("dB");
+    if (!param.getLabel().trim().equalsIgnoreCase("dB")) return false;
+    // Hosts get 0 back when the plugin cannot parse the text: check a value inside a
+    // typical range (and its neighbours, for ranges that do not hold -12) round trips.
+    for (const float probe : { -12.0f, -6.0f, 0.0f }) {
+        const float value = param.getValueForText(juce::String(probe, 2));
+        float back = 0.0f;
+        if (value > 0.0f && value < 1.0f && parseDb(param.getText(value, 32), back) && std::abs(back - probe) < 0.5f) return true;
+    }
+    return false;
 }
 
-float toParameter(const juce::AudioProcessorParameter& param, float faderDb, bool mute, float faderMaxDb)
+namespace {
+
+float toParameter(const juce::AudioProcessorParameter& param, bool decibels, float faderDb, bool mute, float faderMaxDb)
 {
-    if (!isDecibels(param))
+    if (!decibels)
         return mute ? 0.0f : ezm::fader::dbToPosition(faderDb, faderMaxDb);
     if (mute || faderDb <= ezm::fader::kMinDb) return 0.0f;
     return juce::jlimit(0.0f, 1.0f, param.getValueForText(juce::String(faderDb, 2)));
 }
 
-float toFaderDb(const juce::AudioProcessorParameter& param, float value, float faderMaxDb)
+float toFaderDb(const juce::AudioProcessorParameter& param, bool decibels, float value, float faderMaxDb)
 {
-    if (!isDecibels(param)) return ezm::fader::positionToDb(value, faderMaxDb);
+    if (!decibels) return ezm::fader::positionToDb(value, faderMaxDb);
     float db = ezm::fader::kMinDb;
     if (!parseDb(param.getText(value, 32), db)) db = ezm::fader::kMinDb;
     return juce::jlimit(ezm::fader::kMinDb, faderMaxDb, db);
+}
+
+bool decibelsOf(PluginInsert& insert, const juce::AudioProcessorParameter& param)
+{
+    auto& link = insert.faderLink();
+    if (link.decibels < 0) link.decibels = isDecibels(param) ? 1 : 0;
+    return link.decibels == 1;
+}
+
+} // namespace
+
+float toParameter(const juce::AudioProcessorParameter& param, float faderDb, bool mute, float faderMaxDb)
+{
+    return toParameter(param, isDecibels(param), faderDb, mute, faderMaxDb);
+}
+
+float toFaderDb(const juce::AudioProcessorParameter& param, float value, float faderMaxDb)
+{
+    return toFaderDb(param, isDecibels(param), value, faderMaxDb);
 }
 
 std::vector<Link> linksOf(Session& session, const ezm::RoutingGraph& graph, const juce::String& faderKey)
@@ -89,8 +118,13 @@ std::vector<Link> linksOf(Session& session, const ezm::RoutingGraph& graph, cons
         for (const auto& insert : st->inserts) {
             auto* plugin = dynamic_cast<PluginInsert*>(insert.get());
             if (plugin == nullptr || plugin->faderLink().fader != faderKey) continue;
-            if (auto* param = findParameter(plugin->plugin(), plugin->faderLink().param))
-                links.push_back({ strip, plugin, param });
+            // Found once per link: a plugin may have thousands of parameters.
+            auto& link = plugin->faderLink();
+            if (link.cachedFor != link.param || link.cached == nullptr) {
+                link.cached = findParameter(plugin->plugin(), link.param);
+                link.cachedFor = link.param;
+            }
+            if (link.cached != nullptr) links.push_back({ strip, plugin, link.cached });
         }
     }
     return links;
@@ -134,7 +168,7 @@ void sync(Session& session, const ezm::RoutingGraph& graph, float faderMaxDb)
             const float value = l.param->getValue();
             if (link.sent < 0.0f || std::abs(value - link.sent) <= kTolerance) continue;
             link.sent = value;
-            st->gainDb.store(toFaderDb(*l.param, value, faderMaxDb));
+            st->gainDb.store(toFaderDb(*l.param, decibelsOf(*l.insert, *l.param), value, faderMaxDb));
             st->mute.store(false);
             source = l.insert;
             break;
@@ -147,7 +181,7 @@ void sync(Session& session, const ezm::RoutingGraph& graph, float faderMaxDb)
         for (const auto& l : links) {
             auto& link = l.insert->faderLink();
             if (l.insert == source || (!moved && link.sent >= 0.0f)) continue;
-            const float value = toParameter(*l.param, db, mute, faderMaxDb);
+            const float value = toParameter(*l.param, decibelsOf(*l.insert, *l.param), db, mute, faderMaxDb);
             if (std::abs(l.param->getValue() - value) > 1e-6f) l.param->setValueNotifyingHost(value);
             link.sent = l.param->getValue(); // as the plugin keeps it (it may round)
         }

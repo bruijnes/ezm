@@ -21,10 +21,11 @@
 // time below the damping frequency and per decay time x HF decay above it. The left and
 // right outputs tap the lines with orthogonal sign patterns (decorrelated), then width.
 //
-// Parameter changes glide: delay lengths (size, pre-delay) move at most 0.08 samples per
-// sample (a slight, short pitch bend instead of a click), filters and decay follow in
+// Parameter changes glide: delay lengths (size, pre-delay) move at most 0.03 samples per
+// sample (a pitch bend of at most ~50 cents while they move, instead of a click), filters and decay follow in
 // ~50 ms, levels in ~15 ms. Wet at or below kWetOffDb is silence: the output is then the
-// dry input, bit for bit. Realtime-safe after prepare().
+// dry input, bit for bit. A NaN or inf in the input does not stay in the tail.
+// Realtime-safe after prepare().
 namespace ezm::fx {
 
 struct ReverbParams

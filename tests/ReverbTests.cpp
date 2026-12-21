@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -268,4 +269,22 @@ TEST_CASE("reverb: wet level, steady noise in")
         std::cout << "    decay " << decay << " s: reverb " << level << " dB re input\n";
         CHECK(level > -12.0 && level < 6.0);
     }
+}
+
+TEST_CASE("reverb: a NaN in the input does not poison the reverb or the dry signal")
+{
+    auto p = plainWet();
+    p.dry = true;
+    std::vector<float> in(48000, 0.1f);
+    in[1000] = std::numeric_limits<float>::quiet_NaN();
+    in[2000] = std::numeric_limits<float>::infinity();
+    const auto out = render(p, in);
+    bool finite = true;
+    for (std::size_t i = 2001; i < out.l.size(); ++i) finite = finite && std::isfinite(out.l[i]) && std::isfinite(out.r[i]);
+    CHECK(finite);
+    // Wet off: the input as it came, NaN included; the samples after it untouched.
+    p.wetDb = Reverb::kWetOffDb;
+    const auto off = render(p, in);
+    CHECK(std::isnan(off.l[1000]));
+    CHECK(std::equal(off.l.begin() + 2001, off.l.end(), in.begin() + 2001));
 }
