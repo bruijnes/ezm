@@ -423,94 +423,31 @@ TEST_CASE("camera profiles: switching profiles changes the controls under the pr
     b.overlayImage = box.image("ov.png");
     CHECK(store.create("B", b).isEmpty());
 
-    const auto buttons = [&] { return camswitch::describe(camswitch::factsFor(store.active(), 0, true)); };
-    auto s = buttons();
-    CHECK(s[camswitch::kPrimary].label == juce::String::fromUTF8("Webcam \xc2\xb7 C920") && s[camswitch::kPrimary].lit);
-    CHECK(s[camswitch::kSecondary].label == "Browser" && !s[camswitch::kSecondary].lit);
-    CHECK(s[camswitch::kOverlay].lit && s[camswitch::kOverlay].usable && !s[camswitch::kTicker].lit);
+    // The row as each profile gives it (no webcam connected, the extension not connected).
+    const auto row = [&] {
+        const auto p = store.active();
+        auto f = camswitch::factsFor(p, p.primary, true);
+        f.hasAwayImage = p.awayImage != juce::File();
+        return camswitch::sources(f);
+    };
+    auto r = row();
+    // B: its webcam (on air, not connected: kept, marked), the browser it uses, Away.
+    CHECK(r.size() == 3);
+    CHECK(r[0].kind == camswitch::Kind::Browser && !r[0].state.lit);
+    CHECK(r[1].kind == camswitch::Kind::Webcam && r[1].state.lit && r[1].state.warn && r[1].state.tooltip.contains("C920"));
+    CHECK(r[2].kind == camswitch::Kind::Away);
+    auto f = camswitch::factsFor(store.active(), store.active().primary, true);
+    CHECK(camswitch::overlayButton(f).lit && camswitch::overlayButton(f).usable && !camswitch::tickerButton(f).lit);
 
     CHECK(store.profiles()[0].name == "B");
     CHECK(store.setActive(store.profiles()[1].id));
     CHECK(store.active().name == "Default");
-    s = buttons();
-    CHECK(s[camswitch::kPrimary].label == "a.png" && s[camswitch::kPrimary].lit);
-    CHECK(s[camswitch::kSecondary].label == "+ Secondary" && !s[camswitch::kSecondary].usable);
-    CHECK(!s[camswitch::kOverlay].lit && !s[camswitch::kOverlay].usable && s[camswitch::kTicker].lit);
-}
-
-TEST_CASE("camera switch: the source showing is lit; unusable ones are greyed and say why")
-{
-    camswitch::Facts f;
-    f.cameraOn = true;
-    f.shown = 1;
-    f.slots[0].kind = Source::Image;
-    f.slots[0].hasImage = true;
-    f.slots[0].label = "logo.png";
-    f.slots[1].kind = Source::Browser;
-    f.slots[1].label = "Browser";
-    auto b = camswitch::describe(f);
-    CHECK(!b[camswitch::kPrimary].lit && b[camswitch::kSecondary].lit);
-    CHECK(b[camswitch::kPrimary].usable && b[camswitch::kPrimary].label == "logo.png");
-    CHECK(!b[camswitch::kSecondary].usable); // no extension connected
-    CHECK(b[camswitch::kSecondary].tooltip.contains("no browser extension"));
-    CHECK(b[camswitch::kPrimary].tooltip.contains("Ctrl+1") && b[camswitch::kSecondary].tooltip.contains("Ctrl+2"));
-    CHECK(!b[camswitch::kPrimary].tooltip.contains("is off"));
-    f.browserConnected = true;
-    CHECK(camswitch::describe(f)[camswitch::kSecondary].usable);
-
-    f.slots[1].kind = Source::Webcam;
-    b = camswitch::describe(f);
-    CHECK(!b[camswitch::kSecondary].usable && b[camswitch::kSecondary].tooltip.contains("no webcam chosen"));
-    f.slots[1].webcamChosen = true;
-    f.slots[1].webcamName = "Cam";
-    CHECK(camswitch::describe(f)[camswitch::kSecondary].usable);
-    f.slots[1].webcamMissing = true;
-    b = camswitch::describe(f);
-    CHECK(!b[camswitch::kSecondary].usable && b[camswitch::kSecondary].tooltip.contains("not connected"));
-    f.slots[1].webcamMissing = false;
-    f.slots[1].webcamProblem = "in use by another app";
-    b = camswitch::describe(f);
-    CHECK(!b[camswitch::kSecondary].usable && b[camswitch::kSecondary].tooltip.contains("in use by another app"));
-
-    f.slots[1].present = false;
-    f.shown = 0;
-    f.cameraOn = false;
-    b = camswitch::describe(f);
-    CHECK(!b[camswitch::kSecondary].usable && !b[camswitch::kSecondary].lit && b[camswitch::kSecondary].label == "+ Secondary");
-    CHECK(b[camswitch::kPrimary].tooltip.contains("EZM Camera is off"));
-
-    // The toggles: lit when on; the overlay greyed without an image.
-    CHECK(!b[camswitch::kOverlay].lit && !b[camswitch::kOverlay].usable);
-    f.overlayOn = f.hasOverlay = f.tickerOn = true;
-    b = camswitch::describe(f);
-    CHECK(b[camswitch::kOverlay].lit && b[camswitch::kOverlay].usable && b[camswitch::kTicker].lit);
-}
-
-TEST_CASE("camera switch: a click switches, or first asks for what the source lacks")
-{
-    using camswitch::Action;
-    camswitch::Facts f;
-    f.slots[0].kind = Source::Image;
-    f.slots[0].hasImage = true;
-    f.slots[1].present = false;
-    CHECK(camswitch::clickAction(0, f, true) == Action::None);
-    CHECK(camswitch::clickAction(1, f, true) == Action::ChooseSource);
-    CHECK(camswitch::clickAction(1, f, false) == Action::None); // (a shortcut opens no menu)
-    f.slots[1].present = true;
-    f.slots[1].kind = Source::Browser;
-    CHECK(camswitch::clickAction(1, f, true) == Action::Switch); // not connected: switches all the same
-    f.slots[1].kind = Source::Webcam;
-    CHECK(camswitch::clickAction(1, f, true) == Action::ChooseWebcam);
-    CHECK(camswitch::clickAction(1, f, false) == Action::ChooseWebcam);
-    f.slots[1].webcamChosen = true;
-    CHECK(camswitch::clickAction(1, f, true) == Action::Switch);
-    f.slots[1].webcamMissing = true; // greyed, still switches (it shows when plugged in)
-    CHECK(camswitch::clickAction(1, f, false) == Action::Switch);
-    f.shown = 1;
-    CHECK(camswitch::clickAction(1, f, true) == Action::ChooseWebcam); // another one
-    CHECK(camswitch::clickAction(1, f, false) == Action::None);
-    f.slots[0].hasImage = false;
-    CHECK(camswitch::clickAction(0, f, false) == Action::ChooseImage);
+    r = row();
+    CHECK(r.size() == 2);
+    CHECK(r[0].kind == camswitch::Kind::Image && r[0].state.label == "Image" && r[0].state.lit && r[0].key == 1);
+    CHECK(r[1].kind == camswitch::Kind::Away && r[1].key == 0);
+    f = camswitch::factsFor(store.active(), store.active().primary, true);
+    CHECK(!camswitch::overlayButton(f).lit && !camswitch::overlayButton(f).usable && camswitch::tickerButton(f).lit);
 }
 
 TEST_CASE("camera profiles: applying a profile sets the camera's state")

@@ -20,6 +20,8 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
+#include <cfgmgr32.h>
+#pragma comment(lib, "cfgmgr32.lib")
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mf.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -648,9 +650,55 @@ std::vector<webcam::Device> WebcamCapture::devices()
     return webcam::usable(devices);
 }
 
+namespace {
+
+// The device interface classes cameras are listed under: KSCATEGORY_VIDEO_CAMERA (Windows 10
+// on) and KSCATEGORY_VIDEO (older drivers).
+constexpr GUID kVideoCamera = { 0xe5323777, 0xf976, 0x4f5b, { 0x9b, 0x55, 0xb9, 0x46, 0x99, 0xc4, 0x6e, 0x44 } };
+constexpr GUID kVideo = { 0x6994ad05, 0x93ef, 0x11d0, { 0xa3, 0xcc, 0x00, 0xa0, 0xc9, 0x22, 0x31, 0x96 } };
+
+struct DeviceWatch
+{
+    std::function<void()> changed;
+    HCMNOTIFICATION handles[2] = {};
+    ~DeviceWatch()
+    {
+        // (Waits for a callback under way.)
+        for (auto h : handles)
+            if (h != nullptr) CM_Unregister_Notification(h);
+    }
+};
+
+DWORD CALLBACK deviceChanged(HCMNOTIFICATION, PVOID context, CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA, DWORD)
+{
+    if (action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL || action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL)
+        static_cast<DeviceWatch*>(context)->changed();
+    return ERROR_SUCCESS;
+}
+
+} // namespace
+
+std::shared_ptr<void> WebcamCapture::watchDevices(std::function<void()> changed)
+{
+    auto watch = std::make_shared<DeviceWatch>();
+    watch->changed = std::move(changed);
+    const GUID classes[2] = { kVideoCamera, kVideo };
+    bool any = false;
+    for (int i = 0; i < 2; ++i) {
+        CM_NOTIFY_FILTER filter = {};
+        filter.cbSize = sizeof filter;
+        filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+        filter.u.DeviceInterface.ClassGuid = classes[i];
+        any = CM_Register_Notification(&filter, watch.get(), deviceChanged, &watch->handles[i]) == CR_SUCCESS || any;
+    }
+    return any ? std::static_pointer_cast<void>(watch) : nullptr;
+}
+
 #else // not Windows: no webcams
 
 std::vector<webcam::Device> WebcamCapture::devices() { return {}; }
+
+std::shared_ptr<void> WebcamCapture::watchDevices(std::function<void()>) { return nullptr; }
 
 #endif
 

@@ -128,13 +128,33 @@ public:
     // A setting of the profile was changed (not by applyProfile): message thread.
     std::function<void()> onProfileChanged;
 
-    // The profile's two sources: the primary (0) and the optional secondary (1), and which
-    // shows (crossfading; saved in the settings, back to the primary with another profile).
+    // The profile's two sources: the primary (0: the one a profile starts with) and the
+    // optional secondary (1). What is on air (live()) is one of them, or any other source
+    // switched to live (the buttons under the preview: an image, the browser, each connected
+    // webcam), which never changes the profile. shownSlot: the slot on air (-1: another
+    // source; saved in the settings, back to the primary with another profile).
     int shownSlot() const noexcept { return shownSlot_; }
     void showSlot(int slot);
-    // The slot on air, as its button under the preview does: off the away image (by hand or
-    // automatic: this counts as input) and to the slot, in one fade.
-    void putOnAir(int slot);
+    const camprofile::SourceSpec& live() const noexcept { return live_; }
+    // A switch to `source` (crossfading). An image or the browser goes on air at once; a
+    // webcam is opened first while the old picture stays on air (live), and the switch fades
+    // when its first frame comes; one that cannot be opened (busy, blocked, unplugged, or no
+    // picture within webcam::Opening::kTimeoutMs) is given up, the old picture stays and
+    // switchError() tells why. The same source again: nothing. (Not with the away image's
+    // state: see putOnAir.)
+    void showSource(const camprofile::SourceSpec& source);
+    // As the buttons under the preview do: off the away image (by hand or automatic: this
+    // counts as input) and to `source`, in one fade.
+    void putOnAir(const camprofile::SourceSpec& source);
+    void takeOffAway(); // (back to the source under it)
+    // A webcam being opened for a switch (opening(): its spec and the capture's state).
+    bool opening() const noexcept { return opening_.active(); }
+    const camprofile::SourceSpec& openingSource() const noexcept { return openingSpec_; }
+    juce::String openingStatus() const;
+    // Why the last switch to a webcam was given up (empty: it was not, or a while ago), and
+    // which device that was.
+    const juce::String& switchError() const noexcept { return switchError_; }
+    const webcam::Device& switchErrorDevice() const noexcept { return switchErrorDevice_; }
     const camprofile::SourceSpec& slot(int slot) const noexcept { return slots_[slot == 1 ? 1 : 0]; }
     bool hasSecondary() const noexcept { return hasSecondary_; }
     // A slot's source (slot 1: also adds the secondary); fades when it is the one showing.
@@ -142,11 +162,8 @@ public:
     juce::String setSlot(int slot, const camprofile::SourceSpec& spec);
     void clearSecondary(); // (the primary shows)
 
-    // The source showing's image.
+    // The source on air's image (browser video's while no video comes).
     const juce::File& image() const noexcept { return spec().image; }
-    // An empty file clears the image (the camera shows its idle frame). Returns an error
-    // when the file cannot be read as an image.
-    juce::String setImage(const juce::File& file);
     VirtualCamera::Fit fit() const noexcept { return fit_; }
     void setFit(VirtualCamera::Fit fit);
     bool mirror() const noexcept { return mirror_; }
@@ -182,7 +199,8 @@ public:
     bool awayOn() const noexcept { return awayDetector_.enabled(); }
     void setAwayOn(bool on);
     const juce::File& awayImage() const noexcept { return away_.file; }
-    // As setImage; an empty file clears it (nothing to show: the image stays).
+    // An empty file clears it (nothing to show: the image stays). Returns an error when the
+    // file cannot be read as an image.
     juce::String setAwayImage(const juce::File& file);
     int awayMinutes() const noexcept { return awayDetector_.timeoutMinutes(); }
     void setAwayMinutes(int minutes);
@@ -213,7 +231,7 @@ public:
     bool overlayOn() const noexcept { return overlayOn_; }
     void setOverlayOn(bool on);
     const juce::File& overlayImage() const noexcept { return overlay_.file; }
-    // As setImage; an empty file clears it.
+    // As setAwayImage; an empty file clears it.
     juce::String setOverlayImage(const juce::File& file);
     const overlay::KeySettings& overlayKey() const noexcept { return overlayKey_; }
     // save: also write the settings file (false while a slider is being dragged).
@@ -231,10 +249,8 @@ public:
     // What shows under the overlay and the ticker (null: the idle frame).
     const juce::Image& underlayFrame() const noexcept { return layerFrame(); }
 
-    // The source showing (setSource changes its kind, setWebcam its device and format).
+    // The kind of source on air (showSource switches; a cut while the camera is off).
     VirtualCamera::Source source() const noexcept { return sourceKind_; }
-    // Crossfades to the new source over the transition time (a cut while the camera is off).
-    void setSource(VirtualCamera::Source source);
     // The fade time for source switches, in milliseconds (0: a cut; transition::kChoicesMs).
     int transitionMs() const noexcept { return transitionMs_; }
     void setTransitionMs(int ms);
@@ -249,13 +265,18 @@ public:
     void newPairingCode();
     int browserPort() const noexcept { return browserPort_; }
 
-    // The webcam (Webcam.h): the chosen device (saved by link and name, found again on
-    // another USB port) and format (webcam::describe; empty: Auto). setWebcam also makes it
-    // the source.
+    // The webcam on air (Webcam.h): the device (a profile's: saved by link and name, found
+    // again on another USB port) and format (webcam::describe; empty: Auto). A new format is
+    // also saved in the profile's sources that name that device.
     const webcam::Device& webcamDevice() const noexcept { return spec().webcam; }
-    void setWebcam(const webcam::Device& device);
     const juce::String& webcamFormat() const noexcept { return spec().webcamFormat; }
     void setWebcamFormat(const juce::String& format);
+    // The format a switch to `device` captures in: a profile source's for that device, else Auto.
+    juce::String formatFor(const webcam::Device& device) const;
+    // The webcams' numbers for the buttons (webcam::Numbers; saved), given to each listed one.
+    const webcam::Numbers& webcamNumbers() const noexcept { return webcamNumbers_; }
+    // The list of webcams changed (one plugged in or out, a first list): message thread.
+    std::function<void()> onWebcamsChanged;
     // The capture's state ("1280x720 30 fps MJPG, 30 fps", "Webcam disconnected", ...),
     // with the device's formats once it was opened.
     juce::String webcamStatus() const;
@@ -268,10 +289,15 @@ public:
     const std::vector<webcam::Device>& listedWebcams() const noexcept { return webcamDevices_; }
     bool webcamsListed() const noexcept { return webcamListing_.received(); }
     // Lists the devices on a thread of its own (unless one is at it, or just did); the list
-    // is taken over on the message thread when it comes.
+    // is taken over on the message thread when it comes. While the camera is on, Windows
+    // tells when a camera is plugged in or out (WebcamCapture::watchDevices), and the list is
+    // asked for again then (soon after, when one was just asked for).
     void listWebcamsInBackground();
     WebcamCapture& webcamCapture() noexcept { return *webcam_; }
     const WebcamCapture& webcamCapture() const noexcept { return *webcam_; }
+
+    // The timer's work, now (it runs by itself on the message thread; tests call it).
+    void poll() { timerCallback(); }
 
     // One line for the menu: "On", "Off", "Not installed", ...
     juce::String describe() const;
@@ -317,8 +343,14 @@ private:
     static juce::Image loadImage(const juce::File& file);
     juce::Image sourceImage(const juce::File& file); // loadImage, of the last few files read once
     void setPictureFile(Picture& picture, const juce::File& file);
-    const camprofile::SourceSpec& spec() const noexcept { return slots_[shownSlot_]; }
-    bool useSpec(const camprofile::SourceSpec& before, bool fade); // false: nothing to switch
+    const camprofile::SourceSpec& spec() const noexcept { return live_; }
+    int slotOf(const camprofile::SourceSpec& source) const noexcept; // the profile's slot that is `source` (-1: none)
+    // tick: run the timer's work at once (not from the timer itself).
+    bool useSpec(const camprofile::SourceSpec& before, bool fade, bool tick = true); // false: nothing to switch
+    void pollOpening();
+    void cancelOpening();
+    void updateDeviceWatch();
+    void webcamsArrived(std::vector<webcam::Device> devices);
     void profileChanged();
     void renderPicture(Picture& picture);
     void pictureChanged(Picture& picture, bool playing = false); // playing: a GIF moved to its next frame
@@ -393,7 +425,8 @@ private:
     // The sources (the image's file is the one showing's), the one showing and its kind.
     camprofile::SourceSpec slots_[2];
     bool hasSecondary_ = false;
-    int shownSlot_ = 0;
+    int shownSlot_ = 0; // (-1: live_ is none of them)
+    camprofile::SourceSpec live_;
     VirtualCamera::Source sourceKind_ = VirtualCamera::Source::Image;
     bool applying_ = false; // applyProfile: no onProfileChanged
     struct CachedImage
@@ -418,6 +451,20 @@ private:
     juce::uint64 webcamSerial_ = 0;
     std::vector<webcam::Device> webcamDevices_; // as last listed
     webcam::Listing webcamListing_;
+    webcam::Numbers webcamNumbers_;
+    std::shared_ptr<void> deviceWatch_; // (while on)
+    juce::uint32 webcamRecheckAt_ = 0;  // (ms counter; 0: none)
+    std::shared_ptr<std::atomic<bool>> devicesChanged_ = std::make_shared<std::atomic<bool>>(false); // list again when due
+    // A webcam being opened for a switch: its own capture (the one on air goes on meanwhile),
+    // the source, the slot it is (-1: none), the frames taken; and a switch given up.
+    std::unique_ptr<WebcamCapture> webcamNext_;
+    webcam::Opening opening_;
+    camprofile::SourceSpec openingSpec_;
+    int openingSlot_ = -1;
+    juce::uint64 openingSerial_ = 0;
+    juce::String switchError_;
+    webcam::Device switchErrorDevice_;
+    juce::uint32 switchErrorAt_ = 0;
 
     // Ticker: the settings, the portal's feed, the strips of text (by id: the current one
     // and those still on the track); and the frame with the overlay and the band drawn over it.

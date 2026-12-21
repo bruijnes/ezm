@@ -103,6 +103,17 @@ int naturalCompare(const juce::String& a, const juce::String& b) { return a.comp
 
 } // namespace
 
+bool sameSource(const SourceSpec& a, const SourceSpec& b)
+{
+    if (a.kind != b.kind) return false;
+    switch (a.kind) {
+    case Source::Image: return a.image == b.image;
+    case Source::Browser: return true;
+    case Source::Webcam: return webcam::sameDevice(a.webcam, b.webcam);
+    }
+    return false;
+}
+
 bool sameKey(const overlay::KeySettings& a, const overlay::KeySettings& b)
 {
     return a.keyed == b.keyed && a.colour == b.colour && juce::exactlyEqual(a.similarity, b.similarity)

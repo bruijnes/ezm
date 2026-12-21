@@ -6,133 +6,157 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-#include <array>
 #include <functional>
+#include <memory>
+#include <vector>
 
 // The controls under EZM's camera preview: the camera profile (CameraProfiles.h; a menu
-// button next to it for the profile commands), what goes on air (Primary, Secondary: each
-// button names its source; Away: the away image, by hand), lit in the accent for the one
-// EZM Camera sends (during a fade: the one it fades to), and the overlay and the ticker on /
-// off. A source that cannot show anything now (no image chosen, no browser extension
-// connected, the webcam unplugged, no away image) is greyed but stays clickable; its
-// tooltip says why. A right-click on a source chooses what it is (on Away: its settings).
-// Ctrl+1/2/3 in EZM's window do what the Primary, Secondary and Away buttons do,
+// button next to it for the profile commands), one button for every source that can go on
+// air now, and the overlay and the ticker on / off. The sources: each image of the profile
+// ("Image"; "Image 1", "Image 2" for two), browser video ("Browser": while the extension is
+// connected, or the profile uses it, or it is on air), each connected webcam ("Webcam 1",
+// "Webcam 2": numbered by device, webcam::Numbers; the device's name in the tooltip) and the
+// away image ("Away", last). A click puts that source on air, crossfading from whatever is
+// on air; the one on air is lit in the accent (during a fade: the one it fades to; a webcam
+// being opened is outlined until its picture comes). A source that cannot show anything now
+// (the extension sends no video, a webcam busy or unplugged, no away image) is greyed but
+// stays clickable; its tooltip says why. A webcam on air that is unplugged keeps its button,
+// outlined in the warning colour. Ctrl+1..9 in EZM's window click the buttons in the order shown, Ctrl+0 Away,
 // Ctrl+Shift+1..9 choose profile 1..9 (MainComponent).
 namespace camswitch {
 
 using VirtualCamera::Source;
 
-// One of the two sources, as the buttons show it.
-struct SlotFacts
+// A connected webcam, as listed and numbered.
+struct WebcamFacts
 {
-    bool present = true;            // (the secondary is optional)
-    Source kind = Source::Image;
-    juce::String label;             // camprofile::shortName
-    bool hasImage = false;          // an image is chosen (and can be read)
-    bool webcamChosen = false;
-    juce::String webcamName;
-    bool webcamMissing = false;     // the chosen one is not in Windows' list (unplugged)
-    juce::String webcamProblem;     // why the capture fails (busy, blocked...; empty: it does not)
+    webcam::Device device;
+    int number = 0; // webcam::Numbers (0: none)
 };
 
 // What the controls show, as the active profile and CameraOutput tell it.
 struct Facts
 {
     bool cameraOn = false;
-    int shown = 0;                  // the slot showing: 0 primary, 1 secondary
-    std::array<SlotFacts, 2> slots;
-    bool away = false;              // the away image is on air (over the slot), by hand or not
-    bool manualAway = false;        // by hand (the Away button)
-    bool hasAwayImage = false;      // an away image is chosen (and can be read)
-    bool autoAway = false;          // the automatic away is on (Away settings)
-    bool browserConnected = false;  // the browser extension is connected
-    bool browserVideo = false;      // it sends video (frames arrive)
+    camprofile::Profile profile;         // (its sources: the images, whether it uses the browser, webcam formats)
+    std::vector<juce::File> unreadable;  // images of the profile that cannot be read (greyed)
+    camprofile::SourceSpec live;         // on air (under the away image while that shows)
+    std::vector<WebcamFacts> webcams;    // connected (EZM Camera never among them)
+    juce::String liveWebcamProblem;      // the webcam on air: why it shows nothing (busy, blocked; empty: none)
+    bool liveWebcamMissing = false;      // ... it is unplugged
+    int liveWebcamNumber = 0;            // ... its number (webcam::Numbers; for its button while unplugged)
+    bool browserConnected = false;       // the browser extension is connected
+    bool browserVideo = false;           // it sends video (frames arrive)
+    bool opening = false;                // a webcam is being opened for a switch
+    camprofile::SourceSpec openingSource;
+    juce::String switchError;            // a switch to a webcam was given up: why
+    webcam::Device switchErrorDevice;
+    bool away = false;                   // the away image is on air, by hand or not
+    bool manualAway = false;             // by hand (the Away button)
+    bool hasAwayImage = false;           // an away image is chosen (and can be read)
+    bool autoAway = false;               // the automatic away is on (Away settings)
     bool overlayOn = false;
-    bool hasOverlay = false;        // an overlay image is chosen
+    bool hasOverlay = false;             // an overlay image is chosen
     bool tickerOn = false;
-    juce::StringArray profiles;     // their names, in the menu's order
+    juce::StringArray profiles;          // their names, in the menu's order
     int activeProfile = 0;
 };
 
-// The facts a profile gives (with the source `shown` showing); the caller adds what only the
-// devices know (the browser, whether the webcam is there, whether the image could be read).
-Facts factsFor(const camprofile::Profile& profile, int shown, bool cameraOn);
+// The facts a profile gives, with `live` on air; the caller adds what only the devices know.
+Facts factsFor(const camprofile::Profile& profile, const camprofile::SourceSpec& live, bool cameraOn);
 
 struct ButtonState
 {
-    bool lit = false;    // the source showing; a toggle that is on
-    bool usable = true;  // else greyed (still clickable)
+    bool lit = false;     // on air; a toggle that is on
+    bool usable = true;   // else greyed (still clickable)
+    bool pending = false; // being opened (outlined)
+    bool warn = false;    // a webcam unplugged, busy, or a switch to it given up (outlined in the warning colour)
     juce::String label;
     juce::String tooltip;
 };
 
-enum Index
+enum class Kind
 {
-    kPrimary,
-    kSecondary,
-    kAway,
-    kOverlay,
-    kTicker,
-    kCount
+    Image,
+    Browser,
+    Webcam,
+    Away,
 };
 
-std::array<ButtonState, kCount> describe(const Facts& facts);
+// One button of the row of sources.
+struct Button
+{
+    Kind kind = Kind::Image;
+    camprofile::SourceSpec source; // what it puts on air (not Away)
+    int key = -1;                  // its shortcut: Ctrl+key (1..9; Away 0; -1: none)
+    ButtonState state;
+};
 
-// What is on air: one of kPrimary, kSecondary, kAway.
-int onAir(const Facts& facts);
+// The row: the images, the browser, the webcams (by number), Away last.
+std::vector<Button> sources(const Facts& facts);
+// The toggles.
+ButtonState overlayButton(const Facts& facts);
+ButtonState tickerButton(const Facts& facts);
 
-// What clicking Primary, Secondary or Away (kPrimary, kSecondary, kAway) does. A source:
-// put it on air, or first choose what it lacks (a source at all, an image, a webcam);
-// clicking the one on air does nothing, except that the webcam on air offers the other
-// devices (with the mouse only: a shortcut never opens a menu), and that while the away
-// image is on air it goes back to the slot under it. Away: the away image on air by hand,
-// and off again (also over an automatic away: by hand it stays); with no away image, its
+// What clicking a button does: put its source on air (also off the away image: the source
+// under it again), nothing (on air already, or being opened), the away image on air by hand
+// (also over an automatic away: by hand it stays), off it, or with no away image its
 // settings to choose one.
 enum class Action
 {
     None,
-    Switch,
-    ChooseSource,
-    ChooseImage,
-    ChooseWebcam,
+    Show,
     AwayOn,
     AwayOff,
     ChooseAway,
 };
-Action clickAction(int button, const Facts& facts, bool mouse);
+Action clickAction(const Button& button, const Facts& facts);
 
-// What Ctrl+digit (1..9) does in EZM's window: Ctrl+1/2/3 click Primary, Secondary, Away
-// (button: kPrimary...kAway), Ctrl+Shift+1..9 choose profile 1..9 (profile: 0..8); -1: not that.
+// The button Ctrl+digit clicks (0..9): its index in `row` (-1: none).
+int buttonForKey(const std::vector<Button>& row, int digit);
+
+// What Ctrl+digit (0..9) does in EZM's window: Ctrl+digit a button of the row (digit 0..9),
+// Ctrl+Shift+1..9 profile 1..9 (profile: 0..8); -1: not that.
 struct Shortcut
 {
-    int button = -1;
+    int button = -1; // the digit
     int profile = -1;
 };
 Shortcut shortcut(int digit, bool shift);
 
+// The rows the source buttons take in `width` (at least kMinButtonWidth each), and how many
+// go on each row (as even as can be).
+inline constexpr int kMinButtonWidth = 56;
+int rowsFor(int buttons, int width, int gap) noexcept;
+
 } // namespace camswitch
 
 // The controls themselves. They ask for the facts on the message thread a few times a
-// second, only while showing, and at once on refresh() (after a switch).
+// second, only while showing, and at once on refresh() (after a switch). Their height follows
+// the number of source buttons (heightFor); onHeightChanged when that changes.
 class CameraSwitch final : public juce::Component, private juce::Timer
 {
 public:
     static constexpr int kRowHeight = 24;
     static constexpr int kGap = 4;
-    static constexpr int kHeight = 3 * kRowHeight + 2 * kGap;
+    static constexpr int kButtonGap = 2;
     static constexpr int kRateHz = 4;
 
     explicit CameraSwitch(std::function<camswitch::Facts()> query);
     ~CameraSwitch() override;
 
-    std::function<void(int)> onSlot;           // Primary, Secondary or Away was clicked (kPrimary...kAway)
-    std::function<void(int)> onSlotMenu;       // ... right-clicked: choose its source (Away: its settings)
-    std::function<void(int)> onProfile;        // a profile was chosen (its index)
-    std::function<void()> onProfileMenu;       // the button next to the profiles
+    std::function<void(const camswitch::Button&)> onSource;     // a source button was clicked
+    std::function<void(const camswitch::Button&)> onSourceMenu; // ... right-clicked
+    std::function<void(int)> onProfile;                          // a profile was chosen (its index)
+    std::function<void()> onProfileMenu;                         // the button next to the profiles
     std::function<void()> onOverlay, onTicker;
+    std::function<void()> onHeightChanged;
 
     void refresh();
-    juce::Component& slotButton(int button); // (for a menu to point at; kPrimary...kAway)
+    int heightFor(int width) const;
+    // The row as shown (for the shortcuts), and a button to point a menu at (null: none).
+    const std::vector<camswitch::Button>& row() const noexcept { return row_; }
+    juce::Component* buttonFor(const camswitch::Button& button);
     juce::Component& profileMenuButton() noexcept { return menu_; }
 
     void resized() override;
@@ -148,5 +172,7 @@ private:
     juce::ComboBox profiles_;
     juce::TextButton menu_;
     juce::StringArray profileNames_;
-    std::array<std::unique_ptr<Segment>, camswitch::kCount> buttons_;
+    std::vector<camswitch::Button> row_;
+    std::vector<std::unique_ptr<Segment>> sourceButtons_;
+    std::unique_ptr<Segment> overlay_, ticker_;
 };

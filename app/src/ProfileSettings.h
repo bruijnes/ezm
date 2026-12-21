@@ -12,7 +12,7 @@ class Store;
 }
 
 // Camera menu > Profile settings: all of the active camera profile in one place. Its name,
-// then tabs: Picture (the primary and secondary source, the transition, fit and mirror) and
+// then tabs: Picture (the source it starts with and a second one, the transition, fit and mirror) and
 // the Away, Overlay and Ticker settings (their own dialogs' contents). Everything changes the
 // active profile as it is edited; when another profile becomes active meanwhile (the
 // selector under the preview, a shortcut) the dialog shows that one.

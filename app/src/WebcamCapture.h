@@ -7,6 +7,7 @@
 
 #include <juce_graphics/juce_graphics.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -32,6 +33,11 @@ public:
     // busy or stuck. Background threads only (CameraOutput::listWebcamsInBackground), never
     // the message thread.
     static std::vector<webcam::Device> devices();
+
+    // Calls `changed` (on a thread of Windows', any time until the returned handle is let go)
+    // when a video capture device is plugged in or out, so that the list can be asked for
+    // again then rather than polled. Asks nothing of the camera stack itself. Elsewhere: null.
+    static std::shared_ptr<void> watchDevices(std::function<void()> changed);
 
     // Captures `device` (found again by link or name, Webcam.h) in `format` (webcam::describe;
     // empty: Auto). Again with other arguments: the device is opened afresh. Message thread.

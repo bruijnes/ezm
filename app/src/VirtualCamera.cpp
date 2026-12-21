@@ -37,6 +37,14 @@ constexpr const char* kEnabledKey = "cameraEnabled";
 constexpr const char* kPairingCodeKey = "browserVideoCode";
 constexpr const char* kBrowserPortKey = "browserVideoPort";
 constexpr const char* kShowingKey = "cameraShowing"; // the source showing: 0 primary, 1 secondary
+constexpr const char* kWebcamNumbersKey = "cameraWebcamNumbers"; // webcam::Numbers, one key a line
+// How long a switch that was given up is told (switchError).
+constexpr juce::uint32 kSwitchErrorMs = 15000;
+// After Windows told of a camera plugged in or out, the list is asked for again this much
+// later too (a camera can take a moment to show in Media Foundation's list).
+constexpr juce::uint32 kWebcamRecheckMs = 3000;
+
+juce::String captureKey(const camprofile::SourceSpec& s) { return s.webcam.link + "\n" + s.webcam.name + "\n" + s.webcamFormat; }
 // Browser video: after this long without a frame (paused, tab closed) the image shows again.
 // A bit over a second: a hidden, muted tab may get its timers only once a second. The
 // webcam: the idle frame.
@@ -433,9 +441,11 @@ struct CameraOutput::Section
 };
 
 CameraOutput::CameraOutput(juce::PropertiesFile& settings)
-    : settings_(settings), browser_(std::make_unique<BrowserVideoServer>()), webcam_(std::make_unique<WebcamCapture>())
+    : settings_(settings), browser_(std::make_unique<BrowserVideoServer>()), webcam_(std::make_unique<WebcamCapture>()),
+      webcamNext_(std::make_unique<WebcamCapture>())
 {
     shownSlot_ = settings_.getIntValue(kShowingKey, 0) == 1 ? 1 : 0; // (applyProfile keeps it at start-up)
+    webcamNumbers_ = webcam::Numbers(juce::StringArray::fromLines(settings_.getValue(kWebcamNumbersKey)));
     pairingCode_ = settings_.getValue(kPairingCodeKey);
     if (ezm::browservideo::normalizeCode(pairingCode_.toStdString()).size() != ezm::browservideo::kCodeLength) {
         pairingCode_ = freshPairingCode();
@@ -471,7 +481,9 @@ CameraOutput::~CameraOutput()
     stopAnimation(overlay_);
     animLoader_.removeAllJobs(true, 5000);
     overlayKeying_.removeAllJobs(true, 5000);
+    deviceWatch_.reset();
     browser_->stop();
+    webcamNext_->stop();
     webcam_->stop();
     // EZM is going: show the idle frame now rather than after the heartbeat times out.
     if (section_ && section_->writer) section_->writer->clear(VirtualCamera::wallClock());
@@ -508,6 +520,7 @@ void CameraOutput::setEnabled(bool enabled, std::function<void(const juce::Strin
     settings_.setValue(kEnabledKey, enabled);
     settings_.saveIfNeeded();
     configureTicker();
+    if (enabled) listWebcamsInBackground(); // (for the buttons)
     const bool install = enabled && state != VirtualCamera::Installation::Installed;
     runInBackground(
         [enabled, install] {
@@ -623,6 +636,7 @@ camprofile::Profile CameraOutput::profile() const
 void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
 {
     const juce::ScopedValueSetter<bool> applying(applying_, true);
+    cancelOpening();
     // The fade first, from the picture as it is, by the new profile's time.
     transitionMs_ = transition::sanitize(p.transitionMs);
     if (fade) beginFade();
@@ -636,6 +650,7 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
     if (rerender) {
         browser_->setRender(fit_, mirror_); // from the next browser or webcam frame on
         webcam_->setRender(fit_, mirror_);
+        webcamNext_->setRender(fit_, mirror_);
     }
 
     // Away (one by hand ends: the new profile's primary goes on air).
@@ -677,7 +692,8 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
     slots_[0] = p.primary;
     slots_[1] = p.secondary;
     hasSecondary_ = p.hasSecondary;
-    if (fade || !hasSecondary_) shownSlot_ = 0;
+    if (fade || !hasSecondary_ || shownSlot_ < 0) shownSlot_ = 0;
+    live_ = slots_[shownSlot_];
     settings_.setValue(kShowingKey, shownSlot_);
     if (rerender && spec().image == image_.file) renderPicture(image_); // (else useSpec renders the new one)
     if (useSpec(before, false)) return; // (it showed the new source)
@@ -686,7 +702,7 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
     timerCallback();
 }
 
-bool CameraOutput::useSpec(const camprofile::SourceSpec& before, bool fade)
+bool CameraOutput::useSpec(const camprofile::SourceSpec& before, bool fade, bool tick)
 {
     // What the source shown now needs, after a switch to it (or a change of it): its image
     // (the browser's fallback too), and its video. Fades when the picture changes.
@@ -717,28 +733,124 @@ bool CameraOutput::useSpec(const camprofile::SourceSpec& before, bool fade)
     }
     if (s.kind == Source::Webcam) listWebcamsInBackground(); // (for the menu)
     shownChanged(); // (the image, or the idle frame for the webcam)
-    timerCallback(); // switch to the new source's frames now (and start or release the webcam)
+    if (tick) timerCallback(); // switch to the new source's frames now (and start or release the webcam)
     return true;
+}
+
+int CameraOutput::slotOf(const camprofile::SourceSpec& source) const noexcept
+{
+    for (int i = 0; i < (hasSecondary_ ? 2 : 1); ++i)
+        if (camprofile::sameSource(slots_[i], source)) return i;
+    return -1;
 }
 
 void CameraOutput::showSlot(int slot)
 {
     if (slot != 0 && slot != 1) return;
-    if (slot == shownSlot_ || (slot == 1 && !hasSecondary_)) return;
+    if (slot == 1 && !hasSecondary_) return;
+    showSource(slots_[slot]);
+}
+
+void CameraOutput::showSource(const camprofile::SourceSpec& source)
+{
+    using VirtualCamera::Source;
+    if (opening_.active()) {
+        if (source.kind == Source::Webcam && webcam::sameDevice(source.webcam, openingSpec_.webcam)) return; // (being opened)
+        cancelOpening();
+    }
+    if (camprofile::sameSource(source, live_)) return;
+    const int slot = slotOf(source);
+    // A webcam while the camera is on: opened first, the old picture stays on air meanwhile.
+    if (source.kind == Source::Webcam && enabled_ && (source.webcam.link.isNotEmpty() || source.webcam.name.isNotEmpty())) {
+        openingSpec_ = source;
+        openingSlot_ = slot;
+        openingSerial_ = 0;
+        switchError_.clear();
+        switchErrorAt_ = 0;
+        webcamNext_->setRender(fit_, mirror_);
+        webcamNext_->start(source.webcam, source.webcamFormat);
+        opening_.start(steadyMs());
+        updateBrowserServer(); // (the faster timer)
+        return;
+    }
     const auto before = spec();
+    live_ = source;
     shownSlot_ = slot;
-    settings_.setValue(kShowingKey, slot);
-    settings_.saveIfNeeded();
+    if (slot >= 0) {
+        settings_.setValue(kShowingKey, slot);
+        settings_.saveIfNeeded();
+    }
     useSpec(before, true);
 }
 
-void CameraOutput::putOnAir(int slot)
+void CameraOutput::cancelOpening()
+{
+    if (!opening_.active()) return;
+    opening_.stop();
+    webcamNext_->stop();
+}
+
+juce::String CameraOutput::openingStatus() const { return opening_.active() ? webcamNext_->describe() : juce::String(); }
+
+void CameraOutput::pollOpening()
+{
+    if (!opening_.active()) return;
+    using State = WebcamCapture::State;
+    using Capture = webcam::Opening::Capture;
+    juce::Image frame;
+    const bool came = webcamNext_->takeFrame(frame, openingSerial_) && frame.isValid();
+    const auto status = webcamNext_->status();
+    const auto capture = status.state == State::Disconnected || status.state == State::Busy || status.state == State::Blocked
+                                 || status.state == State::Failed
+                             ? Capture::Problem
+                         : status.state == State::Running ? Capture::Running
+                                                          : Capture::Opening;
+    const auto verdict = opening_.update(steadyMs(), came, capture);
+    if (verdict == webcam::Opening::Verdict::Wait) return;
+    if (verdict == webcam::Opening::Verdict::Failed) {
+        // The old picture stays on air; the button and the preview say why.
+        const auto name = openingSpec_.webcam.name.isNotEmpty() ? openingSpec_.webcam.name : juce::String("The webcam");
+        const juce::String why = status.state == State::Disconnected ? juce::String("not connected")
+                                 : capture == Capture::Problem       ? (status.message.isNotEmpty() ? status.message : webcamNext_->describe())
+                                                                     : "no picture within " + juce::String(webcam::Opening::kTimeoutMs / 1000) + " s";
+        switchError_ = name + ": " + why;
+        switchErrorDevice_ = openingSpec_.webcam;
+        switchErrorAt_ = juce::jmax(1u, juce::Time::getMillisecondCounter());
+        webcamNext_->stop();
+        return;
+    }
+    // Its first frame: the switch fades from the picture on air (the old source, live until
+    // now) to it. The old capture is released (its last picture is the fade's).
+    const auto before = spec();
+    beginFade();
+    std::swap(webcam_, webcamNext_);
+    webcamNext_->stop();
+    webcamStarted_ = captureKey(openingSpec_);
+    webcamSerial_ = openingSerial_;
+    live_ = openingSpec_;
+    shownSlot_ = openingSlot_;
+    if (shownSlot_ >= 0) settings_.setValue(kShowingKey, shownSlot_);
+    showingVideo_ = false;
+    videoFrame_ = {};
+    useSpec(before, false, false);
+    fadeLateUntil_ = 0;
+    videoFrame_ = frame;
+    showingVideo_ = true;
+    shownChanged();
+}
+
+void CameraOutput::putOnAir(const camprofile::SourceSpec& source)
 {
     // Off the away image first: the switch then fades on from it (the fade has not begun to
     // mix, so the away picture stays the old one).
+    takeOffAway();
+    showSource(source);
+}
+
+void CameraOutput::takeOffAway()
+{
     setManualAway(false);
     if (awayDetector_.away()) noteActivity();
-    showSlot(slot);
 }
 
 juce::String CameraOutput::setSlot(int slot, const camprofile::SourceSpec& newSpec)
@@ -750,7 +862,11 @@ juce::String CameraOutput::setSlot(int slot, const camprofile::SourceSpec& newSp
     slots_[slot] = newSpec;
     if (slot == 1) hasSecondary_ = true;
     profileChanged();
-    if (slot == shownSlot_) useSpec(before, true);
+    if (slot == shownSlot_) {
+        cancelOpening();
+        live_ = newSpec;
+        useSpec(before, true);
+    }
     return {};
 }
 
@@ -759,14 +875,9 @@ void CameraOutput::clearSecondary()
     if (!hasSecondary_) return;
     if (shownSlot_ == 1) showSlot(0);
     hasSecondary_ = false;
+    if (shownSlot_ == 1) shownSlot_ = -1; // (the primary still opening: it says when it is on air)
+    if (openingSlot_ == 1) openingSlot_ = -1;
     profileChanged();
-}
-
-juce::String CameraOutput::setImage(const juce::File& file)
-{
-    auto s = spec();
-    s.image = file;
-    return setSlot(shownSlot_, s);
 }
 
 juce::String CameraOutput::setAwayImage(const juce::File& file)
@@ -940,27 +1051,25 @@ void CameraOutput::setTransitionMs(int ms)
     profileChanged();
 }
 
-void CameraOutput::setSource(VirtualCamera::Source source)
-{
-    auto s = spec();
-    s.kind = source;
-    setSlot(shownSlot_, s);
-}
-
-void CameraOutput::setWebcam(const webcam::Device& device)
-{
-    auto s = spec();
-    s.kind = VirtualCamera::Source::Webcam;
-    s.webcam = device;
-    setSlot(shownSlot_, s);
-}
-
 void CameraOutput::setWebcamFormat(const juce::String& format)
 {
-    if (format == spec().webcamFormat) return;
-    auto s = spec();
-    s.webcamFormat = format;
-    setSlot(shownSlot_, s); // (the same device: opened again in that format, no fade)
+    if (format == live_.webcamFormat || live_.kind != VirtualCamera::Source::Webcam) return;
+    live_.webcamFormat = format; // (the same device: opened again in that format, no fade)
+    bool saved = false;
+    for (int i = 0; i < (hasSecondary_ ? 2 : 1); ++i)
+        if (slots_[i].kind == VirtualCamera::Source::Webcam && webcam::sameDevice(slots_[i].webcam, live_.webcam)) {
+            slots_[i].webcamFormat = format;
+            saved = true;
+        }
+    if (saved) profileChanged();
+    updateWebcam();
+}
+
+juce::String CameraOutput::formatFor(const webcam::Device& device) const
+{
+    for (int i = 0; i < (hasSecondary_ ? 2 : 1); ++i)
+        if (slots_[i].kind == VirtualCamera::Source::Webcam && webcam::sameDevice(slots_[i].webcam, device)) return slots_[i].webcamFormat;
+    return {};
 }
 
 std::vector<webcam::Device> CameraOutput::webcamDevices()
@@ -977,9 +1086,29 @@ void CameraOutput::listWebcamsInBackground()
     juce::Thread::launch([weak = juce::WeakReference<CameraOutput>(this), request] {
         auto devices = std::make_shared<std::vector<webcam::Device>>(WebcamCapture::devices());
         juce::MessageManager::callAsync([weak, devices, request] {
-            if (auto* self = weak.get(); self != nullptr && self->webcamListing_.arrived(request)) self->webcamDevices_ = std::move(*devices);
+            if (auto* self = weak.get(); self != nullptr && self->webcamListing_.arrived(request)) self->webcamsArrived(std::move(*devices));
         });
     });
+}
+
+void CameraOutput::webcamsArrived(std::vector<webcam::Device> devices)
+{
+    webcamDevices_ = std::move(devices);
+    if (webcamNumbers_.assign(webcamDevices_)) {
+        settings_.setValue(kWebcamNumbersKey, webcamNumbers_.keys().joinIntoString("\n"));
+        settings_.saveIfNeeded();
+    }
+    if (onWebcamsChanged) onWebcamsChanged();
+}
+
+void CameraOutput::updateDeviceWatch()
+{
+    // Windows tells of cameras plugged in or out while the camera is on (the list is asked
+    // for then, by the timer: listing stays off the message thread).
+    if (enabled_ && !deviceWatch_)
+        deviceWatch_ = WebcamCapture::watchDevices([flag = devicesChanged_] { flag->store(true); });
+    else if (!enabled_ && deviceWatch_)
+        deviceWatch_.reset();
 }
 
 juce::String CameraOutput::webcamStatus() const
@@ -1001,7 +1130,7 @@ void CameraOutput::updateWebcam()
         }
         return;
     }
-    const auto key = device.link + "\n" + device.name + "\n" + format;
+    const auto key = captureKey(spec());
     if (key == webcamStarted_) return;
     webcam_->setRender(fit_, mirror_);
     webcam_->start(device, format);
@@ -1313,12 +1442,13 @@ void CameraOutput::updateBrowserServer()
     else browser_->stop();
     browser_->setCameraState(browser, enabled_);
     updateWebcam();
+    updateDeviceWatch();
     // Browser and webcam frames come at up to 30 per second: poll for them often enough. A GIF's
     // frames change at their own times: look often enough to show each within a tick.
     // The ticker moves every frame.
     const bool animating = (showingAway_ ? !away_.frames.empty() : !image_.frames.empty()) || (overlayOn_ && !overlay_.frames.empty());
     const bool video = browser || sourceKind_ == VirtualCamera::Source::Webcam;
-    const int interval = enabled_ && (video || animating || tickerOn_ || fade_.active()) ? 15 : 250;
+    const int interval = enabled_ && (video || animating || tickerOn_ || fade_.active() || opening_.active()) ? 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
 }
 
@@ -1346,6 +1476,7 @@ void CameraOutput::rebuildFrame()
     endFade(); // (the old picture has the old fit and mirror: the new one shows at once)
     browser_->setRender(fit_, mirror_); // from the next browser or webcam frame on
     webcam_->setRender(fit_, mirror_);
+    webcamNext_->setRender(fit_, mirror_);
     renderPicture(image_);
     renderPicture(away_);
     renderPicture(overlay_);
@@ -1487,7 +1618,12 @@ void CameraOutput::timerCallback()
         awayLastPoll_ = now;
         updateAway(true);
     }
+    if (const auto now = juce::Time::getMillisecondCounter(); switchErrorAt_ != 0 && now - switchErrorAt_ >= kSwitchErrorMs) {
+        switchError_.clear();
+        switchErrorAt_ = 0;
+    }
     if (!enabled_) {
+        cancelOpening();
         endFade();
         if (showingVideo_) {
             showingVideo_ = false;
@@ -1504,7 +1640,15 @@ void CameraOutput::timerCallback()
     }
     // Before the shared memory exists too (no app has opened the camera yet), so that
     // EZM's preview shows the browser video or the webcam.
+    // Cameras plugged in or out (Windows said so): the list again, and once more a moment later.
+    if (const auto now = juce::Time::getMillisecondCounter();
+        (devicesChanged_->load() || (webcamRecheckAt_ != 0 && static_cast<juce::int32>(now - webcamRecheckAt_) >= 0))
+        && webcamListing_.due(now, kWebcamRelistMs)) {
+        webcamRecheckAt_ = devicesChanged_->exchange(false) ? juce::jmax(1u, now + kWebcamRecheckMs) : 0;
+        listWebcamsInBackground();
+    }
     pollVideo();
+    pollOpening();
     advanceAnimation(showingAway_ ? away_ : image_);
     if (overlayOn_) advanceAnimation(overlay_);
     updateFade();
