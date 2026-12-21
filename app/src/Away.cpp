@@ -49,6 +49,12 @@ bool Detector::setTest(bool on, std::int64_t nowMs)
     return evaluate(nowMs);
 }
 
+bool Detector::setManual(bool on, std::int64_t nowMs)
+{
+    manual_ = on;
+    return evaluate(nowMs);
+}
+
 bool Detector::noteActivity(std::int64_t nowMs)
 {
     lastInput_ = std::max(lastInput_, nowMs);
@@ -64,7 +70,7 @@ bool Detector::update(std::int64_t nowMs, std::int64_t systemIdleMs)
 bool Detector::evaluate(std::int64_t nowMs)
 {
     const bool idle = lastInput_ != kNever && nowMs - lastInput_ >= static_cast<std::int64_t>(minutes_) * 60'000;
-    const bool away = imageSource_ && (test_ || (enabled_ && idle));
+    const bool away = manual_ || (imageSource_ && (test_ || (enabled_ && idle)));
     if (away == away_) return false;
     away_ = away;
     return true;

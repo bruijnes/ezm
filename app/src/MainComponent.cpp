@@ -1092,7 +1092,10 @@ MainComponent::MainComponent()
     addChildComponent(preview_);
     preview_.setVisible(host_.settings().getBoolValue(kPreviewKey, true));
     cameraSwitch_.onSlot = [this](int slot) { switchCameraSlot(slot, true); };
-    cameraSwitch_.onSlotMenu = [this](int slot) { showSlotMenu(slot); };
+    cameraSwitch_.onSlotMenu = [this](int button) {
+        if (button == camswitch::kAway) showAwaySettings();
+        else showSlotMenu(button);
+    };
     cameraSwitch_.onProfile = [this](int index) { switchProfile(index); };
     cameraSwitch_.onProfileMenu = [this] {
         profilesMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cameraSwitch_.profileMenuButton()));
@@ -1594,6 +1597,9 @@ camswitch::Facts MainComponent::cameraFacts()
 {
     using VirtualCamera::Source;
     auto f = camswitch::factsFor(camera_.profile(), camera_.shownSlot(), camera_.enabled());
+    f.away = camera_.showingAway();
+    f.manualAway = camera_.manualAway();
+    f.hasAwayImage = f.hasAwayImage && camera_.awayAvailable(); // (read)
     f.browserConnected = camera_.browserConnected();
     f.browserVideo = camera_.browserSending();
     bool listWebcams = false;
@@ -1636,7 +1642,10 @@ void MainComponent::switchCameraSlot(int slot, bool mouse)
 {
     switch (camswitch::clickAction(slot, cameraFacts(), mouse)) {
     case camswitch::Action::None: break;
-    case camswitch::Action::Switch: camera_.showSlot(slot); break;
+    case camswitch::Action::Switch: camera_.putOnAir(slot); break;
+    case camswitch::Action::AwayOn: camera_.setManualAway(true); break;
+    case camswitch::Action::AwayOff: camera_.putOnAir(camera_.shownSlot()); break;
+    case camswitch::Action::ChooseAway: showAwaySettings(); break;
     case camswitch::Action::ChooseSource: showSlotMenu(slot); break;
     case camswitch::Action::ChooseImage: chooseSlotImage(slot); break;
     case camswitch::Action::ChooseWebcam: webcamMenu(slot).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(slotTarget(slot))); break;
@@ -1667,13 +1676,10 @@ bool MainComponent::keyPressed(const juce::KeyPress& key)
     // without their key: the digit key that is down.
     for (int d = 1; d <= 9 && digit == 0 && mods.isShiftDown(); ++d)
         if (juce::KeyPress::isKeyCurrentlyDown('0' + d)) digit = d;
-    if (digit == 0) return false;
-    if (mods.isShiftDown()) { // Ctrl+Shift+1..9: the profile
-        switchProfile(digit - 1);
-        return true;
-    }
-    if (digit > 2) return false;
-    switchCameraSlot(digit - 1, false);
+    const auto shortcut = camswitch::shortcut(digit, mods.isShiftDown());
+    if (shortcut.profile >= 0) switchProfile(shortcut.profile);
+    else if (shortcut.button >= 0) switchCameraSlot(shortcut.button, false);
+    else return false;
     return true;
 }
 
@@ -1935,6 +1941,14 @@ void MainComponent::showCameraMenu()
     menu.addItem("Ticker settings...", [this] { showTickerSettings(); });
     menu.addSeparator();
     menu.addItem("Away image", true, camera_.awayOn(), [this] { camera_.setAwayOn(!camera_.awayOn()); });
+    {
+        juce::PopupMenu::Item now("Away now");
+        now.isEnabled = camera_.awayAvailable();
+        now.isTicked = camera_.manualAway();
+        now.shortcutKeyDescription = "Ctrl+3";
+        now.action = [this] { switchCameraSlot(camswitch::kAway, false); };
+        menu.addItem(now);
+    }
     menu.addItem("Away settings...", [this] { showAwaySettings(); });
     if (installation == Installation::Outdated || installation == Installation::Installed) {
         menu.addSeparator();

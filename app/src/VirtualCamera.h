@@ -90,7 +90,8 @@ class WebcamCapture;
 // delay, by the steady clock, looping as the GIF says. While the camera is enabled it also runs the browser video server (on
 // 127.0.0.1 only), so that the extension can connect and tell what EZM shows. The away
 // image is a second such image, swapped in while the session sees no input (Away.h); the
-// timer asks for the idle time once a second (every 100 ms while away). The overlay is a
+// timer asks for the idle time once a second (every 100 ms while away); the picture
+// crossfades to it and back as for a switch. The overlay is a
 // third such image, keyed and drawn over whichever shows, before the ticker's band. With the
 // webcam source the chosen device is captured (WebcamCapture.h) while the camera is enabled,
 // and released otherwise; its frames show as browser video's do. Switching the source
@@ -131,6 +132,9 @@ public:
     // shows (crossfading; saved in the settings, back to the primary with another profile).
     int shownSlot() const noexcept { return shownSlot_; }
     void showSlot(int slot);
+    // The slot on air, as its button under the preview does: off the away image (by hand or
+    // automatic: this counts as input) and to the slot, in one fade.
+    void putOnAir(int slot);
     const camprofile::SourceSpec& slot(int slot) const noexcept { return slots_[slot == 1 ? 1 : 0]; }
     bool hasSecondary() const noexcept { return hasSecondary_; }
     // A slot's source (slot 1: also adds the secondary); fades when it is the one showing.
@@ -172,7 +176,9 @@ public:
 
     // The away image (Away.h): shown instead of the image while nobody uses the computer
     // (keyboard, mouse, the control surface) for the timeout; with the image source only.
-    // Fit and Mirror apply to it, the ticker runs on over it.
+    // Fit and Mirror apply to it, the overlay and the ticker run on over it. The picture
+    // crossfades to it and back over the transition time; input during the fade to it turns
+    // the fade around from where it is.
     bool awayOn() const noexcept { return awayDetector_.enabled(); }
     void setAwayOn(bool on);
     const juce::File& awayImage() const noexcept { return away_.file; }
@@ -183,6 +189,12 @@ public:
     // "Show now" (not saved): the away image regardless of input, to check its look.
     bool awayTest() const noexcept { return awayDetector_.test(); }
     void setAwayTest(bool on);
+    // The away image by hand (the Away button, Ctrl+3; not saved): with any source, until it
+    // is taken off (setManualAway(false), putOnAir, another profile). Fades both ways, as
+    // the automatic away does. Only when there is an away image (awayAvailable).
+    bool manualAway() const noexcept { return awayDetector_.manual(); }
+    void setManualAway(bool on);
+    bool awayAvailable() const noexcept { return away_.frame.isValid(); }
     // Away by the rules (whether or not there is an away image), and since when (the last
     // input; in this process's wall-clock time, zero when there was none).
     bool away() const noexcept { return awayDetector_.away(); }
@@ -316,7 +328,8 @@ private:
     void stopAnimation(Picture& picture);
     bool advanceAnimation(Picture& picture); // whether it moved to another frame
     bool shows(const Picture& picture) const noexcept;
-    void updateAway(bool poll);
+    void updateAway(bool poll, bool fade = true);
+    bool awayWanted() const noexcept { return awayDetector_.enabled() || awayDetector_.test() || awayDetector_.manual(); }
     const juce::Image& baseFrame() const noexcept
     {
         return showingAway_                                       ? away_.frame

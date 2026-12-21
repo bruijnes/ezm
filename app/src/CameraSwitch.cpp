@@ -31,22 +31,31 @@ Facts factsFor(const camprofile::Profile& p, int shown, bool cameraOn)
     f.shown = shown == 1 && p.hasSecondary ? 1 : 0;
     f.slots[0] = slotFacts(p.primary, true);
     f.slots[1] = slotFacts(p.secondary, p.hasSecondary);
+    f.hasAwayImage = p.awayImage != juce::File();
+    f.autoAway = p.awayOn;
     f.overlayOn = p.overlayOn;
     f.hasOverlay = p.overlayImage != juce::File();
     f.tickerOn = p.tickerOn;
     return f;
 }
 
+int onAir(const Facts& f)
+{
+    if (f.away) return kAway;
+    return f.shown == 1 && f.slots[1].present ? kSecondary : kPrimary;
+}
+
 std::array<ButtonState, kCount> describe(const Facts& f)
 {
     std::array<ButtonState, kCount> b;
     const juce::String off = f.cameraOn ? juce::String() : juce::String("\nEZM Camera is off (Camera menu).");
+    const int air = onAir(f);
     for (int i = 0; i < 2; ++i) {
         const auto& s = f.slots[static_cast<std::size_t>(i)];
         auto& state = b[static_cast<std::size_t>(i)];
         const juce::String which = i == 0 ? "Primary" : "Secondary";
         const juce::String keys = " (Ctrl+" + juce::String(i + 1) + "; right-click: choose the source)";
-        state.lit = f.shown == i && s.present;
+        state.lit = air == i;
         state.label = s.label;
         if (!s.present) {
             state.usable = false;
@@ -75,11 +84,22 @@ std::array<ButtonState, kCount> describe(const Facts& f)
                                : s.webcamMissing              ? ": webcam " + s.webcamName + " is not connected"
                                : s.webcamProblem.isNotEmpty() ? ": webcam " + s.webcamName + ": " + s.webcamProblem
                                                               : ": show the webcam " + s.webcamName
-                                                                    + (f.shown == i ? " (click: choose another)" : ""));
+                                                                    + (air == i ? " (click: choose another)" : ""));
             break;
         }
+        if (f.away && f.shown == i) state.tooltip << "\nUnder the away image: click to put it back on air";
         state.tooltip << keys << off;
     }
+
+    auto& away = b[kAway];
+    away.label = "Away";
+    away.lit = f.away;
+    away.usable = f.hasAwayImage;
+    away.tooltip = !f.hasAwayImage ? juce::String("Away: no away image chosen, click to choose one (Away settings)")
+                   : f.manualAway  ? juce::String("Away: the away image is on air; click (or Primary / Secondary) to go back")
+                   : f.away        ? juce::String("Away: on air, nobody has used the computer for a while; click to keep it on air")
+                                   : juce::String("Away: put the away image on air now (any source); click again to go back");
+    away.tooltip << " (Ctrl+3; right-click: Away settings)" << off;
 
     b[kOverlay].label = "Overlay";
     b[kOverlay].lit = f.overlayOn;
@@ -93,13 +113,29 @@ std::array<ButtonState, kCount> describe(const Facts& f)
     return b;
 }
 
-Action clickAction(int slot, const Facts& f, bool mouse)
+Action clickAction(int button, const Facts& f, bool mouse)
 {
-    const auto& s = f.slots[slot == 1 ? 1u : 0u];
+    if (button == kAway) {
+        if (!f.hasAwayImage) return Action::ChooseAway;
+        return f.manualAway ? Action::AwayOff : Action::AwayOn;
+    }
+    const int slot = button == kSecondary ? 1 : 0;
+    const auto& s = f.slots[static_cast<std::size_t>(slot)];
     if (!s.present) return mouse ? Action::ChooseSource : Action::None;
     if (s.kind == Source::Image && !s.hasImage) return Action::ChooseImage;
-    if (s.kind == Source::Webcam && (!s.webcamChosen || (mouse && f.shown == slot))) return Action::ChooseWebcam;
+    if (s.kind == Source::Webcam && !s.webcamChosen) return Action::ChooseWebcam;
+    if (f.away) return Action::Switch; // off the away image, to this slot
+    if (s.kind == Source::Webcam && mouse && f.shown == slot) return Action::ChooseWebcam;
     return slot == f.shown ? Action::None : Action::Switch;
+}
+
+Shortcut shortcut(int digit, bool shift)
+{
+    Shortcut s;
+    if (digit < 1 || digit > 9) return s;
+    if (shift) s.profile = digit - 1;
+    else if (digit <= 3) s.button = digit == 1 ? kPrimary : digit == 2 ? kSecondary : kAway;
+    return s;
 }
 
 } // namespace camswitch
@@ -175,7 +211,7 @@ CameraSwitch::CameraSwitch(std::function<camswitch::Facts()> query) : query_(std
             }
             refresh();
         };
-        if (i < camswitch::kOverlay)
+        if (i < camswitch::kOverlay) // (Primary, Secondary, Away)
             button->onRightClick = [this, i] {
                 if (onSlotMenu) onSlotMenu(i);
             };
@@ -200,7 +236,10 @@ CameraSwitch::CameraSwitch(std::function<camswitch::Facts()> query) : query_(std
 
 CameraSwitch::~CameraSwitch() = default;
 
-juce::Component& CameraSwitch::slotButton(int slot) { return *buttons_[slot == 1 ? 1u : 0u]; }
+juce::Component& CameraSwitch::slotButton(int button)
+{
+    return *buttons_[button == camswitch::kSecondary || button == camswitch::kAway ? static_cast<std::size_t>(button) : 0u];
+}
 
 void CameraSwitch::refresh()
 {
@@ -219,7 +258,8 @@ void CameraSwitch::refresh()
 
 void CameraSwitch::resized()
 {
-    // Three rows: the profile (and its menu), the two sources, the two toggles.
+    // Three rows: the profile (and its menu); what goes on air (the two sources, and Away,
+    // narrower: its label is short); the two toggles.
     auto r = getLocalBounds();
     auto row = r.removeFromTop(kRowHeight);
     menu_.setBounds(row.removeFromRight(28));
@@ -227,14 +267,19 @@ void CameraSwitch::resized()
     profiles_.setBounds(row);
     r.removeFromTop(kGap);
     const int gap = 2;
-    for (const int first : { static_cast<int>(camswitch::kPrimary), static_cast<int>(camswitch::kOverlay) }) {
-        row = r.removeFromTop(kRowHeight);
-        r.removeFromTop(kGap);
-        const int w = (row.getWidth() - gap) / 2;
-        buttons_[static_cast<std::size_t>(first)]->setBounds(row.removeFromLeft(w));
-        row.removeFromLeft(gap);
-        buttons_[static_cast<std::size_t>(first + 1)]->setBounds(row);
-    }
+    const auto button = [this](int i) -> juce::Component& { return *buttons_[static_cast<std::size_t>(i)]; };
+    row = r.removeFromTop(kRowHeight);
+    r.removeFromTop(kGap);
+    button(camswitch::kAway).setBounds(row.removeFromRight(juce::jlimit(40, 56, row.getWidth() / 5)));
+    row.removeFromRight(gap);
+    const int w = (row.getWidth() - gap) / 2;
+    button(camswitch::kPrimary).setBounds(row.removeFromLeft(w));
+    row.removeFromLeft(gap);
+    button(camswitch::kSecondary).setBounds(row);
+    row = r.removeFromTop(kRowHeight);
+    button(camswitch::kOverlay).setBounds(row.removeFromLeft((row.getWidth() - gap) / 2));
+    row.removeFromLeft(gap);
+    button(camswitch::kTicker).setBounds(row);
 }
 
 void CameraSwitch::updateTimer()

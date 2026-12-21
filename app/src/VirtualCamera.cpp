@@ -638,13 +638,14 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
         webcam_->setRender(fit_, mirror_);
     }
 
-    // Away.
-    const bool awayWas = awayDetector_.enabled();
+    // Away (one by hand ends: the new profile's primary goes on air).
+    const bool awayWas = awayWanted();
     awayDetector_.setEnabled(p.awayOn, now);
     awayDetector_.setTimeoutMinutes(p.awayMinutes, now);
+    awayDetector_.setManual(false, now);
     const bool awayFile = p.awayImage != away_.file;
     if (awayFile) setPictureFile(away_, p.awayImage);
-    if (awayFile || rerender || awayWas != p.awayOn) renderPicture(away_);
+    if (awayFile || rerender || awayWas != awayWanted()) renderPicture(away_);
 
     // Overlay: switches at once (it is drawn over the fade).
     const bool overlayWas = overlayOn_;
@@ -680,7 +681,7 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
     settings_.setValue(kShowingKey, shownSlot_);
     if (rerender && spec().image == image_.file) renderPicture(image_); // (else useSpec renders the new one)
     if (useSpec(before, false)) return; // (it showed the new source)
-    updateAway(false);
+    updateAway(false, fade);
     shownChanged();
     timerCallback();
 }
@@ -708,8 +709,8 @@ bool CameraOutput::useSpec(const camprofile::SourceSpec& before, bool fade)
         setPictureFile(image_, s.image);
         renderPicture(image_);
     }
-    awayDetector_.setImageSource(s.kind == Source::Image, steadyMs()); // never over video
-    updateAway(false);
+    awayDetector_.setImageSource(s.kind == Source::Image, steadyMs()); // never by itself over video
+    updateAway(false, fade);
     if (showingVideo_ && !sameVideo) { // the other source's frame goes now
         showingVideo_ = false;
         videoFrame_ = {};
@@ -729,6 +730,15 @@ void CameraOutput::showSlot(int slot)
     settings_.setValue(kShowingKey, slot);
     settings_.saveIfNeeded();
     useSpec(before, true);
+}
+
+void CameraOutput::putOnAir(int slot)
+{
+    // Off the away image first: the switch then fades on from it (the fade has not begun to
+    // mix, so the away picture stays the old one).
+    setManualAway(false);
+    if (awayDetector_.away()) noteActivity();
+    showSlot(slot);
 }
 
 juce::String CameraOutput::setSlot(int slot, const camprofile::SourceSpec& newSpec)
@@ -764,6 +774,7 @@ juce::String CameraOutput::setAwayImage(const juce::File& file)
     if (file != juce::File() && !sourceImage(file).isValid()) return "Could not read " + file.getFileName() + " as an image.";
     setPictureFile(away_, file);
     profileChanged();
+    if (file == juce::File()) awayDetector_.setManual(false, steadyMs()); // (nothing to keep on air)
     renderPicture(away_);
     updateAway(false); // none any more: the image again (or now one to show)
     return {};
@@ -772,10 +783,10 @@ juce::String CameraOutput::setAwayImage(const juce::File& file)
 void CameraOutput::setAwayOn(bool on)
 {
     if (on == awayDetector_.enabled()) return;
-    const bool wanted = awayDetector_.enabled() || awayDetector_.test();
+    const bool wanted = awayWanted();
     awayDetector_.setEnabled(on, steadyMs());
     profileChanged();
-    if (wanted != (on || awayDetector_.test())) renderPicture(away_); // a GIF's frames are kept only while they can show
+    if (wanted != awayWanted()) renderPicture(away_); // a GIF's frames are kept only while they can show
     updateAway(true);
 }
 
@@ -789,10 +800,19 @@ void CameraOutput::setAwayMinutes(int minutes)
 void CameraOutput::setAwayTest(bool on)
 {
     if (on == awayDetector_.test()) return;
-    const bool wanted = awayDetector_.enabled() || awayDetector_.test();
+    const bool wanted = awayWanted();
     awayDetector_.setTest(on, steadyMs());
-    if (wanted != (on || awayDetector_.enabled())) renderPicture(away_);
+    if (wanted != awayWanted()) renderPicture(away_);
     updateAway(true);
+}
+
+void CameraOutput::setManualAway(bool on)
+{
+    if (on == awayDetector_.manual() || (on && !awayAvailable())) return;
+    const bool wanted = awayWanted();
+    awayDetector_.setManual(on, steadyMs());
+    if (wanted != awayWanted()) renderPicture(away_);
+    updateAway(false);
 }
 
 void CameraOutput::setOverlayOn(bool on)
@@ -873,11 +893,14 @@ juce::Time CameraOutput::awaySince() const
     return juce::Time::getCurrentTime() - juce::RelativeTime::milliseconds(static_cast<juce::int64>(steadyMs() - last));
 }
 
-void CameraOutput::updateAway(bool poll)
+void CameraOutput::updateAway(bool poll, bool fade)
 {
     if (poll) awayDetector_.update(steadyMs(), away::systemIdleMs());
     const bool show = awayDetector_.away() && away_.frame.isValid();
     if (show == showingAway_) return;
+    // A fade from the picture as it is (the source's, or a fade's mix: back at input while it
+    // fades to the away image turns it around from there).
+    if (fade) beginFade();
     showingAway_ = show;
     if (show) { // an animated one plays from its start each time
         away_.start = std::chrono::steady_clock::now();
@@ -1339,7 +1362,7 @@ void CameraOutput::renderPicture(Picture& picture)
     pictureChanged(picture);
     // A GIF's frames at the new size, fit or mirror (the first frame until then); the away
     // image's and the overlay's only while they can show, so that an unused one takes no memory.
-    const bool wanted = isOverlay ? overlayOn_ : &picture != &away_ || awayDetector_.enabled() || awayDetector_.test();
+    const bool wanted = isOverlay ? overlayOn_ : &picture != &away_ || awayWanted();
     if (wanted) loadAnimation(picture);
     else stopAnimation(picture);
 }
@@ -1518,7 +1541,7 @@ void CameraOutput::pollVideo()
         }
         videoFrame_ = frame;
         showingVideo_ = true;
-        shownChanged();
+        if (!showingAway_) shownChanged(); // (under the away image it shows nowhere)
     } else if (showingVideo_ && !fresh) {
         // Nothing new for a while: back to the image (browser video) or the idle frame (the
         // webcam: unplugged, or taken by another app).

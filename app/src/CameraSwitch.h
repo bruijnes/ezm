@@ -10,12 +10,14 @@
 #include <functional>
 
 // The controls under EZM's camera preview: the camera profile (CameraProfiles.h; a menu
-// button next to it for the profile commands), the profile's two sources (Primary,
-// Secondary: each button names its source, the one EZM Camera shows lit), and the overlay
-// and the ticker on / off. A source that cannot show anything now (no image chosen, no
-// browser extension connected, the webcam unplugged) is greyed but stays clickable; its
-// tooltip says why. A right-click on a source chooses what it is. Ctrl+1/2 in EZM's window
-// do what the source buttons do, Ctrl+Shift+1..9 choose profile 1..9 (MainComponent).
+// button next to it for the profile commands), what goes on air (Primary, Secondary: each
+// button names its source; Away: the away image, by hand), lit in the accent for the one
+// EZM Camera sends (during a fade: the one it fades to), and the overlay and the ticker on /
+// off. A source that cannot show anything now (no image chosen, no browser extension
+// connected, the webcam unplugged, no away image) is greyed but stays clickable; its
+// tooltip says why. A right-click on a source chooses what it is (on Away: its settings).
+// Ctrl+1/2/3 in EZM's window do what the Primary, Secondary and Away buttons do,
+// Ctrl+Shift+1..9 choose profile 1..9 (MainComponent).
 namespace camswitch {
 
 using VirtualCamera::Source;
@@ -39,6 +41,10 @@ struct Facts
     bool cameraOn = false;
     int shown = 0;                  // the slot showing: 0 primary, 1 secondary
     std::array<SlotFacts, 2> slots;
+    bool away = false;              // the away image is on air (over the slot), by hand or not
+    bool manualAway = false;        // by hand (the Away button)
+    bool hasAwayImage = false;      // an away image is chosen (and can be read)
+    bool autoAway = false;          // the automatic away is on (Away settings)
     bool browserConnected = false;  // the browser extension is connected
     bool browserVideo = false;      // it sends video (frames arrive)
     bool overlayOn = false;
@@ -64,6 +70,7 @@ enum Index
 {
     kPrimary,
     kSecondary,
+    kAway,
     kOverlay,
     kTicker,
     kCount
@@ -71,9 +78,16 @@ enum Index
 
 std::array<ButtonState, kCount> describe(const Facts& facts);
 
-// What clicking a source's button does: switch to it, or first choose what it lacks (a
-// source at all, an image, a webcam). Clicking the webcam that shows already offers the
-// other devices (with the mouse only: a shortcut never opens a menu).
+// What is on air: one of kPrimary, kSecondary, kAway.
+int onAir(const Facts& facts);
+
+// What clicking Primary, Secondary or Away (kPrimary, kSecondary, kAway) does. A source:
+// put it on air, or first choose what it lacks (a source at all, an image, a webcam);
+// clicking the one on air does nothing, except that the webcam on air offers the other
+// devices (with the mouse only: a shortcut never opens a menu), and that while the away
+// image is on air it goes back to the slot under it. Away: the away image on air by hand,
+// and off again (also over an automatic away: by hand it stays); with no away image, its
+// settings to choose one.
 enum class Action
 {
     None,
@@ -81,8 +95,20 @@ enum class Action
     ChooseSource,
     ChooseImage,
     ChooseWebcam,
+    AwayOn,
+    AwayOff,
+    ChooseAway,
 };
-Action clickAction(int slot, const Facts& facts, bool mouse);
+Action clickAction(int button, const Facts& facts, bool mouse);
+
+// What Ctrl+digit (1..9) does in EZM's window: Ctrl+1/2/3 click Primary, Secondary, Away
+// (button: kPrimary...kAway), Ctrl+Shift+1..9 choose profile 1..9 (profile: 0..8); -1: not that.
+struct Shortcut
+{
+    int button = -1;
+    int profile = -1;
+};
+Shortcut shortcut(int digit, bool shift);
 
 } // namespace camswitch
 
@@ -99,14 +125,14 @@ public:
     explicit CameraSwitch(std::function<camswitch::Facts()> query);
     ~CameraSwitch() override;
 
-    std::function<void(int)> onSlot;           // a source button was clicked (0, 1)
-    std::function<void(int)> onSlotMenu;       // ... right-clicked: choose its source
+    std::function<void(int)> onSlot;           // Primary, Secondary or Away was clicked (kPrimary...kAway)
+    std::function<void(int)> onSlotMenu;       // ... right-clicked: choose its source (Away: its settings)
     std::function<void(int)> onProfile;        // a profile was chosen (its index)
     std::function<void()> onProfileMenu;       // the button next to the profiles
     std::function<void()> onOverlay, onTicker;
 
     void refresh();
-    juce::Component& slotButton(int slot); // (for a menu to point at)
+    juce::Component& slotButton(int button); // (for a menu to point at; kPrimary...kAway)
     juce::Component& profileMenuButton() noexcept { return menu_; }
 
     void resized() override;
