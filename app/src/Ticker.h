@@ -27,13 +27,18 @@
 // camera's Mirror on, the band is mirrored with the image.
 namespace ticker {
 
-inline constexpr const char* kDefaultPortal = "https://discord.vic.ci";
+// An example address, shown in the empty field: never asked (see portalOrNone).
+inline constexpr const char* kDefaultPortal = "https://example.com";
 inline constexpr int kPollSeconds = 10;
 inline constexpr int kTimeoutMs = 8000;
 // Bounds on what one answer may bring (a portal gone wrong must not exhaust memory).
 inline constexpr std::size_t kMaxMessages = 50;
 inline constexpr int kMaxTextLength = 300;
 inline constexpr int kMaxStripWidth = 16384; // pixels; messages beyond it wait for others to expire
+
+// The portal address to ask, trimmed; empty when none is set: nothing entered, the example
+// address, or the portal earlier versions filled in by themselves (saved in their settings).
+juce::String portalOrNone(const juce::String& address);
 
 struct Message
 {
@@ -155,6 +160,7 @@ juce::StringArray withStandard(const juce::String& standard, const juce::StringA
 enum class Status
 {
     Off,         // the ticker is off: not polling
+    NoPortal,    // no portal address entered: nothing is asked
     NoToken,     // no access token entered
     Connecting,  // no answer yet
     Connected,   // the last poll worked
@@ -173,8 +179,8 @@ public:
     ~Feed() override;
 
     // Starts or stops polling. Starting with other settings, or changing them while it
-    // runs, asks again at once.
-    void configure(bool run, const juce::String& portal, const juce::String& token);
+    // runs, asks again at once. Without a portal (portalOrNone) it makes no request.
+    void configure(bool run, const juce::String& address, const juce::String& token);
 
     struct Snapshot
     {

@@ -71,7 +71,7 @@ struct Profile
     overlay::KeySettings overlayKey;
 
     bool tickerOn = false;
-    juce::String tickerPortal{ ticker::kDefaultPortal };
+    juce::String tickerPortal; // empty: none set
     juce::String tickerToken; // in memory only (see above)
     juce::String tickerStandard;
     ticker::Speed tickerSpeed = ticker::Speed::Normal;

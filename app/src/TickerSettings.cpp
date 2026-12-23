@@ -44,7 +44,7 @@ TickerSettings::TickerSettings(CameraOutput& camera, bool embedded) : camera_(ca
     for (auto* l : { &portalLabel_, &tokenLabel_, &standardLabel_, &hoursLabel_, &speedLabel_, &statusLabel_, &status_, &updated_, &hint_ }) addAndMakeVisible(*l);
 
     portal_.setText(camera_.tickerPortal(), false);
-    portal_.setTextToShowWhenEmpty(ticker::kDefaultPortal, theme::textDim);
+    portal_.setTextToShowWhenEmpty("For example: " + juce::String(ticker::kDefaultPortal), theme::textDim);
     portal_.onReturnKey = [this] { save(); };
     addAndMakeVisible(portal_);
 
@@ -56,7 +56,7 @@ TickerSettings::TickerSettings(CameraOutput& camera, bool embedded) : camera_(ca
 
     // Shown first in every round, also when the portal has no messages.
     standard_.setText(camera_.tickerStandard(), false);
-    standard_.setTextToShowWhenEmpty("For example: type your message at discord.vic.ci", theme::textDim);
+    standard_.setTextToShowWhenEmpty("For example: type your message at example.com", theme::textDim);
     standard_.onReturnKey = [this] { save(); };
     standard_.onFocusLost = [this] { camera_.setTickerStandard(standard_.getText()); };
     addAndMakeVisible(standard_);
@@ -139,9 +139,14 @@ void TickerSettings::timerCallback()
     status_.setText(text, juce::dontSendNotification);
     const bool good = state.status == ticker::Status::Connected;
     const bool bad = state.status == ticker::Status::BadToken || state.status == ticker::Status::Unreachable
-                     || state.status == ticker::Status::BadAnswer || state.status == ticker::Status::NoToken;
+                     || state.status == ticker::Status::BadAnswer || state.status == ticker::Status::NoToken
+                     || state.status == ticker::Status::NoPortal;
     status_.setColour(juce::Label::textColourId, good ? theme::accent : bad ? theme::warn : theme::text);
     updated_.setText("Last update: " + ago(state.lastUpdate), juce::dontSendNotification);
+    if (camera_.tickerPortal().isEmpty()) {
+        hint_.setText("No portal set yet: enter its address and press Save.", juce::dontSendNotification);
+        return;
+    }
     if (camera_.tickerPortal().startsWithIgnoreCase("http://")) {
         hint_.setText("Note: http:// sends the access token unencrypted; use https://.", juce::dontSendNotification);
         return;

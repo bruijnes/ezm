@@ -60,7 +60,26 @@ juce::Font stripFont(int bandHeight)
     return juce::Font(juce::FontOptions(name, static_cast<float>(bandHeight) * 0.5f, juce::Font::plain));
 }
 
+// The host in an address, in lower case; the scheme may be missing.
+juce::String hostOf(const juce::String& address)
+{
+    auto host = address.trim();
+    if (host.contains("://")) host = host.fromFirstOccurrenceOf("://", false, false);
+    const int end = host.indexOfAnyOf("/\\?#");
+    if (end >= 0) host = host.substring(0, end);
+    if (host.containsChar('@')) host = host.fromLastOccurrenceOf("@", false, false);
+    return host.upToFirstOccurrenceOf(":", false, false).trimCharactersAtEnd(".").toLowerCase();
+}
+
 } // namespace
+
+juce::String portalOrNone(const juce::String& address)
+{
+    const auto host = hostOf(address);
+    // The second is the default of versions up to 0.2.54.
+    if (host.isEmpty() || host == hostOf(kDefaultPortal) || host == "discord.vic.ci") return {};
+    return address.trim();
+}
 
 Parsed parse(const juce::String& json)
 {
@@ -262,6 +281,7 @@ juce::String describe(Status status)
 {
     switch (status) {
     case Status::Off: return "Off";
+    case Status::NoPortal: return "No portal set yet";
     case Status::NoToken: return "No access token";
     case Status::Connecting: return "Connecting...";
     case Status::Connected: return "Connected";
@@ -294,8 +314,9 @@ juce::String Feed::endpoint(const juce::String& portal)
     return base + "/api/ticker";
 }
 
-void Feed::configure(bool run, const juce::String& portal, const juce::String& token)
+void Feed::configure(bool run, const juce::String& address, const juce::String& token)
 {
+    const auto portal = portalOrNone(address);
     {
         const std::lock_guard lock(mutex_);
         const bool changed = portal != portal_ || token != token_;
@@ -313,7 +334,7 @@ void Feed::configure(bool run, const juce::String& portal, const juce::String& t
         }
         running_ = run;
         ++configSerial_;
-        state_.status = !run ? Status::Off : token_.isEmpty() ? Status::NoToken : Status::Connecting;
+        state_.status = !run ? Status::Off : portal_.isEmpty() ? Status::NoPortal : token_.isEmpty() ? Status::NoToken : Status::Connecting;
         state_.detail.clear();
         if (request_ != nullptr) request_->cancel(); // an answer for the old settings is not wanted
     }
@@ -360,10 +381,15 @@ void Feed::poll()
     juce::uint64 config;
     {
         const std::lock_guard lock(mutex_);
+        if (!running_) return; // turned off meanwhile
         portal = portal_;
         token = token_;
         etag = etag_;
         config = configSerial_;
+        if (portal.isEmpty()) { // nowhere to ask, and nowhere for the token to go
+            state_.status = Status::NoPortal;
+            return;
+        }
         state_.lastAttempt = juce::Time::getCurrentTime();
         if (token.isEmpty()) {
             state_.status = Status::NoToken;

@@ -114,7 +114,11 @@ TEST_CASE("camera profiles: a profile's JSON holds every setting but the token")
     CHECK(back.overlayImage == juce::File());
     CHECK(back.overlayWebcamOnly); // (a file from before the choice)
     CHECK(back.primary.kind == Source::Image);
-    CHECK(back.tickerPortal == ticker::kDefaultPortal);
+    CHECK(back.tickerPortal.isEmpty()); // none set
+    // The portal earlier versions filled in counts as none set.
+    CHECK(camprofile::fromJson(juce::JSON::parse("{\"ezmCameraProfile\":1,\"ticker\":{\"on\":true,\"portal\":\"https://discord.vic.ci\"}}"),
+                               back, error));
+    CHECK(back.tickerOn && back.tickerPortal.isEmpty());
 }
 
 TEST_CASE("camera profiles: short names for the buttons")
@@ -496,6 +500,10 @@ TEST_CASE("camera profiles: applying a profile sets the camera's state")
     CHECK(camera.shownSlot() == 0 && camera.image() == b.primary.image); // the new profile's primary
     CHECK(camera.transitionMs() == 1000 && camera.mirror() && camera.overlayOn() && camera.awayOn());
     CHECK(camera.tickerPortal() == "https://portal.example" && camera.hasTickerToken());
+    camera.setTickerPortal("https://discord.vic.ci", {});
+    CHECK(camera.tickerPortal().isEmpty() && camera.hasTickerToken());
+    camera.setTickerPortal("https://portal.example", {});
+    changes = 0;
     CHECK(!camera.fading()); // off: a cut
 
     // A change by hand is reported; the profile has it.

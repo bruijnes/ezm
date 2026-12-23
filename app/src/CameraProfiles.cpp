@@ -235,8 +235,7 @@ bool fromJson(const juce::var& json, Profile& p, juce::String& error)
 
     const auto& t = json["ticker"];
     p.tickerOn = flag(t["on"], false);
-    p.tickerPortal = text(t["portal"]).trim();
-    if (p.tickerPortal.isEmpty()) p.tickerPortal = ticker::kDefaultPortal;
+    p.tickerPortal = ticker::portalOrNone(text(t["portal"]));
     p.tickerStandard = text(t["standard"]).trim();
     p.tickerSpeed = ticker::speedFromName(text(t["speed"], "normal"));
     p.tickerHours = juce::jmax(0, number(t["hours"], ticker::kDefaultMaxAgeHours));
@@ -286,8 +285,7 @@ Profile fromFlatSettings(const juce::PropertiesFile& s)
     key.opacity = value(flat::kOverlayOpacity, key.opacity);
 
     p.tickerOn = s.getBoolValue(flat::kTicker, false);
-    p.tickerPortal = s.getValue(flat::kTickerPortal, ticker::kDefaultPortal).trim();
-    if (p.tickerPortal.isEmpty()) p.tickerPortal = ticker::kDefaultPortal;
+    p.tickerPortal = ticker::portalOrNone(s.getValue(flat::kTickerPortal));
     p.tickerToken = ticker::unprotectToken(s.getValue(flat::kTickerToken));
     p.tickerSpeed = ticker::speedFromName(s.getValue(flat::kTickerSpeed, "normal"));
     p.tickerStandard = s.getValue(flat::kTickerStandard).trim();

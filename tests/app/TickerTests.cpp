@@ -109,7 +109,7 @@ TEST_CASE("ticker: messages show for a set time after they were posted")
 
 TEST_CASE("ticker: endpoint, speeds and band size")
 {
-    CHECK(ticker::Feed::endpoint("https://discord.vic.ci") == "https://discord.vic.ci/api/ticker");
+    CHECK(ticker::Feed::endpoint("https://example.com") == "https://example.com/api/ticker");
     CHECK(ticker::Feed::endpoint(" https://example.org/portal/ ") == "https://example.org/portal/api/ticker");
     CHECK(ticker::speedFromName("slow") == ticker::Speed::Slow);
     CHECK(ticker::speedFromName("fast") == ticker::Speed::Fast);
@@ -287,6 +287,33 @@ TEST_CASE("ticker: token round trip")
     CHECK(stored.isNotEmpty() && !stored.contains(token));
     CHECK(ticker::unprotectToken(stored) == token);
     CHECK(ticker::unprotectToken("garbage").isEmpty());
+}
+
+TEST_CASE("ticker: no portal set")
+{
+    for (const auto* none : { "", "  ", "https://", ticker::kDefaultPortal, "https://example.com/", "https://discord.vic.ci",
+                              " HTTPS://Discord.VIC.ci/ ", "http://discord.vic.ci", "discord.vic.ci", "https://discord.vic.ci:443/x",
+                              "https://user@discord.vic.ci./" })
+        CHECK(ticker::portalOrNone(none).isEmpty());
+    CHECK(ticker::portalOrNone(" https://portal.example/ ") == "https://portal.example/");
+    CHECK(ticker::portalOrNone("https://notdiscord.vic.ci") == "https://notdiscord.vic.ci");
+    CHECK(ticker::portalOrNone("https://portal.example/discord.vic.ci") == "https://portal.example/discord.vic.ci");
+
+    // The feed says so and never gets to a request, a token or not.
+    for (const auto* none : { "", ticker::kDefaultPortal, "https://discord.vic.ci" }) {
+        ticker::Feed feed;
+        feed.configure(true, none, "test-token");
+        CHECK(feed.snapshot().status == ticker::Status::NoPortal);
+        juce::Thread::sleep(100); // (its thread has polled)
+        const auto state = feed.snapshot();
+        CHECK(state.status == ticker::Status::NoPortal);
+        CHECK(state.lastAttempt.toMilliseconds() == 0);
+        feed.configure(true, none, {});
+        CHECK(feed.snapshot().status == ticker::Status::NoPortal);
+        feed.configure(false, none, "test-token");
+        CHECK(feed.snapshot().status == ticker::Status::Off);
+    }
+    CHECK(ticker::describe(ticker::Status::NoPortal) == "No portal set yet");
 }
 
 // Against a real server, only when asked: EZM_TICKER_TEST_URL (and EZM_TICKER_TEST_TOKEN,

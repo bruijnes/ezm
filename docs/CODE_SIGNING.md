@@ -63,13 +63,12 @@ parts of VCamSample (MIT, see `camera/NOTICE.md`). No third-party binaries are s
 EZM does not collect or send usage data, has no telemetry and does not check for updates
 over the network. It connects to other systems only where the user sets this up:
 
-- **Ticker (EZM Camera)**: when the user turns the ticker on and enters an access token in
-  Ticker settings, EZM asks the portal at the address in those settings for messages every
-  10 seconds (`GET <portal>/api/ticker` with the token). It sends nothing else: no audio,
-  no video, no information about the computer. The address field starts with the portal of
-  EZM's maintainer; the user can enter any other. Without a token EZM makes no request.
-  The portal's operator receives the token and the computer's IP address, as with any web
-  request.
+- **Ticker (EZM Camera)**: when the user turns the ticker on and enters a portal address
+  and an access token in Ticker settings, EZM asks the portal at the address in those
+  settings for messages every 10 seconds (`GET <portal>/api/ticker` with the token). It
+  sends nothing else: no audio, no video, no information about the computer. No portal is
+  set in advance: without an address or without a token EZM makes no request. The portal's
+  operator receives the token and the computer's IP address, as with any web request.
 - **Browser video (EZM Camera)**: EZM listens on `127.0.0.1` (this computer only) for EZM's
   own browser extension, which sends it the frames of a video the user picks in a browser
   tab. Nothing leaves the computer; connections from other computers are not accepted.

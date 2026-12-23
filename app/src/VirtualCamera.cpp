@@ -682,7 +682,7 @@ void CameraOutput::applyProfile(const camprofile::Profile& p, bool fade)
 
     // Ticker: the feed asks the new portal (in the background) when it or the token changed.
     tickerOn_ = p.tickerOn;
-    tickerPortal_ = p.tickerPortal.trim().isEmpty() ? juce::String(ticker::kDefaultPortal) : p.tickerPortal.trim();
+    tickerPortal_ = ticker::portalOrNone(p.tickerPortal);
     tickerToken_ = p.tickerToken;
     tickerStandard_ = p.tickerStandard.trim();
     tickerSpeed_ = p.tickerSpeed;
@@ -1177,7 +1177,7 @@ void CameraOutput::setTicker(bool on)
 
 void CameraOutput::setTickerPortal(const juce::String& portal, const juce::String& newToken)
 {
-    tickerPortal_ = portal.trim().isEmpty() ? juce::String(ticker::kDefaultPortal) : portal.trim();
+    tickerPortal_ = ticker::portalOrNone(portal);
     if (newToken.trim().isNotEmpty()) tickerToken_ = newToken.trim(); // (kept encrypted, camprofile::Store)
     profileChanged();
     configureTicker();
